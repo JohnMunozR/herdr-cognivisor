@@ -689,7 +689,7 @@ function escapeRegexStr(str) {
   return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function repoMatchesTranscript(service, files, transcript) {
+function repoMatchesTranscript(service, _files, transcript) {
   if (!transcript) return false;
   const normRoot = String(service.root || "").replace(/\\/g, "/").replace(/\/+$/, "");
   if (normRoot && transcript.includes(normRoot)) return true;
@@ -700,9 +700,6 @@ function repoMatchesTranscript(service, files, transcript) {
   if (service.name && service.name.length >= 3) {
     const nameRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexStr(service.name)}/`);
     if (nameRe.test(transcript)) return true;
-  }
-  for (const f of files || []) {
-    if (f?.path && f.path.length >= 5 && transcript.includes(f.path)) return true;
   }
   return false;
 }
@@ -2606,8 +2603,6 @@ export default class ChangesReview extends View {
                 inPaneCwd ||
                 inWorkspaceRoot ||
                 sameFeatureBranch ||
-                inSessionRepos ||
-                matchedTranscript ||
                 changedFileMatchedTranscript
               );
               const unbaselinedRes = filterUnbaselinedRepoEntries(rawWorkingFiles, startedAt, { isAttributed });
@@ -2673,7 +2668,11 @@ export default class ChangesReview extends View {
           );
           for (const deferredSvc of budgetDeferredSecondary) {
             const normDeferred = normPathStr(deferredSvc?.root);
-            if (normDeferred && !shadowedMainRoots.has(normCmpStr(normDeferred, isWindows))) {
+            if (
+              normDeferred &&
+              !shadowedMainRoots.has(normCmpStr(normDeferred, isWindows)) &&
+              Boolean(findBaselineRepoEntry(sessionBaseline.repos, normDeferred, isWindows))
+            ) {
               nextSessionRepoSet.add(normDeferred);
             }
           }

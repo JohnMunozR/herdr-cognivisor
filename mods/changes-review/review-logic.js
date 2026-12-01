@@ -977,11 +977,12 @@ export function changedFilesMatchTranscript(service, changedFiles, transcript, i
 
 /**
  * Determine whether a candidate repository has legitimate activity in the current chat session.
- * Prevents untouched sibling repositories (including those on old unrelated feature branches) from leaking,
- * while attributing:
+ * Prevents untouched sibling repositories (including those on old unrelated feature branches or
+ * previously polluted `sessionRepos` entries) from leaking, while attributing:
  * - the Space's own single-repo root (`inWorkspaceRoot`) even when Windows ConPTY omits `pane.cwd`,
  * - sibling repositories checked out on the exact same non-base feature branch (`sameFeatureBranch`),
- * - sibling repositories whose changed files appear alongside the repo name in the session transcript (`changedFileMatchesTranscript`).
+ * - sibling repositories whose changed files appear alongside the repo name in the session transcript (`changedFileMatchesTranscript`),
+ * - sibling repositories whose `HEAD` moved since `startHead` when corroborated by the transcript or prior `sessionRepos`.
  */
 export function evaluateRepoSessionActivity({
   hasNewWorkingEdit = false,
@@ -999,13 +1000,12 @@ export function evaluateRepoSessionActivity({
     inPaneCwd ||
     inWorkspaceRoot ||
     sameFeatureBranch ||
-    inSessionRepos ||
     changedFileMatchesTranscript
   ) {
     return true;
   }
   const headMoved = Boolean(startHead && headHash && startHead !== headHash);
-  return Boolean(headMoved && repoMatchesTranscript);
+  return Boolean(headMoved && (repoMatchesTranscript || inSessionRepos));
 }
 
 function normBaselineRoot(p) {

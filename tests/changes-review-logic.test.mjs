@@ -2747,6 +2747,321 @@ describe("changes-review review-logic", () => {
     assert.equal(isRelevantWorktreeGitDirChange(["/repos/ms-company/.git/worktrees/wt-sib/index.lock"], "/repos/ms-company/.git/worktrees/wt-sib"), false);
   });
 
+  test("regression: polluted sessionRepos entries do not keep untouched sibling repos visible or unbaselined-attributed", () => {
+    // 1. Polluted sibling repo in sessionRepos with NO new working edit, NO HEAD movement,
+    //    NO pane/workspace/branch/transcript match must evaluate to false so it gets pruned.
+    assert.equal(
+      evaluateRepoSessionActivity({
+        hasNewWorkingEdit: false,
+        inPaneCwd: false,
+        inWorkspaceRoot: false,
+        sameFeatureBranch: false,
+        inSessionRepos: true,
+        startHead: "aaaa",
+        headHash: "aaaa",
+        repoMatchesTranscript: false,
+        changedFileMatchesTranscript: false,
+      }),
+      false,
+    );
+
+    // 2. Same sibling repo with NO startHead yet (unbaselined) must also evaluate to false.
+    assert.equal(
+      evaluateRepoSessionActivity({
+        hasNewWorkingEdit: false,
+        inPaneCwd: false,
+        inWorkspaceRoot: false,
+        sameFeatureBranch: false,
+        inSessionRepos: true,
+        startHead: "",
+        headHash: "aaaa",
+        repoMatchesTranscript: false,
+        changedFileMatchesTranscript: false,
+      }),
+      false,
+    );
+
+    // 3. Legitimately session-committed sibling repo (HEAD moved since startHead) corroborated by
+    //    inSessionRepos stays visible even after the terminal transcript scrolls past 180 lines.
+    assert.equal(
+      evaluateRepoSessionActivity({
+        hasNewWorkingEdit: false,
+        inPaneCwd: false,
+        inWorkspaceRoot: false,
+        sameFeatureBranch: false,
+        inSessionRepos: true,
+        startHead: "aaaa",
+        headHash: "bbbb",
+        repoMatchesTranscript: false,
+        changedFileMatchesTranscript: false,
+      }),
+      true,
+    );
+
+    // 4. Verify mods/changes-review/main.js does not let inSessionRepos or loose matchedTranscript
+    //    force unbaselined attribution, and does not re-persist unbaselined budgetDeferredSecondary repos.
+    const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+    const mainSrc = readFileSync(join(repoRoot, "mods/changes-review/main.js"), "utf8");
+    const isAttrMatch = mainSrc.match(/const isAttributed = Boolean\(([\s\S]*?)\);/);
+    assert.ok(isAttrMatch, "isAttributed block must exist in mods/changes-review/main.js");
+    assert.equal(isAttrMatch[1].includes("inSessionRepos"), false, "inSessionRepos must not force unbaselined isAttributed");
+    assert.equal(isAttrMatch[1].includes("matchedTranscript"), false, "loose matchedTranscript must not force unbaselined isAttributed");
+
+    const repoMatchFn = mainSrc.match(/function repoMatchesTranscript\([\s\S]*?\n\}/);
+    assert.ok(repoMatchFn, "repoMatchesTranscript must exist in mods/changes-review/main.js");
+    assert.equal(repoMatchFn[0].includes("f.path.length >= 5"), false, "repoMatchesTranscript must not match bare filenames");
+
+    const deferredLoop = mainSrc.match(/for \(const deferredSvc of budgetDeferredSecondary\) \{([\s\S]*?)\n\s*\}/);
+    assert.ok(deferredLoop, "budgetDeferredSecondary loop must exist in mods/changes-review/main.js");
+    assert.equal(
+      deferredLoop[1].includes("findBaselineRepoEntry(sessionBaseline.repos"),
+      true,
+      "budgetDeferredSecondary must only preserve baselined repos",
+    );
+  });
+
+  test("functional: real git worktree + polluted sibling sessionRepos prunes untouched siblings and isolates active worktree", async () => {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const fsPromises = await import("node:fs/promises");
+    const execFileAsync = promisify(execFile);
+
+    const runGit = async (cwd, args) => {
+      const { stdout } = await execFileAsync("git", args, {
+        cwd,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test User",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test User",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+      return stdout.trim();
+    };
+
+    const realExec = async (cmd, args, opts = {}) => {
+      try {
+        const { stdout, stderr } = await execFileAsync(cmd, args, {
+          cwd: opts.cwd,
+          maxBuffer: 10 * 1024 * 1024,
+        });
+        return { code: 0, stdout: String(stdout || ""), stderr: String(stderr || "") };
+      } catch (err) {
+        return {
+          code: typeof err?.code === "number" ? err.code : 1,
+          stdout: String(err?.stdout || ""),
+          stderr: String(err?.stderr || err?.message || ""),
+        };
+      }
+    };
+
+    const tmp = await mkdtemp(join(tmpdir(), "cognivisor-func-"));
+    try {
+      const parentDir = join(tmp, "Global66");
+      const mainCompany = join(parentDir, "ms-company");
+      const wtCompany = join(parentDir, "ms-company-BMB-4561");
+      const sibCharly = join(parentDir, "agent-charly");
+      const sibBenef = join(parentDir, "ms-beneficiary");
+      const sibCard = join(parentDir, "ms-card");
+
+      const initRepoWithBase = async (dir, initialFiles) => {
+        await mkdir(dir, { recursive: true });
+        await runGit(dir, ["init", "-b", "master"]);
+        for (const [rel, content] of Object.entries(initialFiles)) {
+          const full = join(dir, rel);
+          await mkdir(join(full, ".."), { recursive: true });
+          await writeFile(full, content, "utf8");
+        }
+        await runGit(dir, ["add", "."]);
+        await runGit(dir, ["commit", "-m", "init"]);
+        const baseHash = await runGit(dir, ["rev-parse", "HEAD"]);
+        await runGit(dir, ["update-ref", "refs/remotes/origin/master", baseHash]);
+        return baseHash;
+      };
+
+      // 1. Main ms-company repo on another branch with its own commits + dirty file
+      await initRepoWithBase(mainCompany, {
+        "README.md": "# ms-company\n",
+        "src/ApiNotificationServiceImpl.java": "class ApiNotificationServiceImpl {}\n",
+      });
+      await runGit(mainCompany, ["checkout", "-b", "nmunoz/dev/BMB-4570-user-info"]);
+      await writeFile(join(mainCompany, "src/UserInfo.java"), "class UserInfo {}\n", "utf8");
+      await runGit(mainCompany, ["add", "."]);
+      await runGit(mainCompany, ["commit", "-m", "BMB-4570 user info"]);
+      await writeFile(join(mainCompany, "README.md"), "# ms-company dirty on main checkout\n", "utf8");
+
+      // 2. Linked worktree ms-company-BMB-4561 branched from origin/master
+      await runGit(mainCompany, ["worktree", "add", "-b", "nmunoz/dev/BMB-4561-webhook", wtCompany, "origin/master"]);
+      const wtStartHead = await runGit(wtCompany, ["rev-parse", "HEAD"]);
+
+      // 3. Polluted sibling repo: agent-charly on old feature branch + pre-existing dirty .atl file
+      await initRepoWithBase(sibCharly, { "index.py": "print('base')\n" });
+      await runGit(sibCharly, ["checkout", "-b", "feat/old-charly"]);
+      await writeFile(join(sibCharly, "index.py"), "print('old feature commit')\n", "utf8");
+      await runGit(sibCharly, ["add", "."]);
+      await runGit(sibCharly, ["commit", "-m", "old charly commit"]);
+      const charlyStartHead = await runGit(sibCharly, ["rev-parse", "HEAD"]);
+      await mkdir(join(sibCharly, ".atl"), { recursive: true });
+      await writeFile(join(sibCharly, ".atl", "skill-registry.md"), "# cached\n", "utf8");
+
+      // 4. Polluted sibling repo: ms-beneficiary on old feature branch + pre-existing dirty pom.xml (unbaselined)
+      await initRepoWithBase(sibBenef, { "pom.xml": "<project/>\n" });
+      await runGit(sibBenef, ["checkout", "-b", "feat/old-benef"]);
+      await mkdir(join(sibBenef, "src"), { recursive: true });
+      await writeFile(join(sibBenef, "src/Benef.java"), "class Benef {}\n", "utf8");
+      await runGit(sibBenef, ["add", "."]);
+      await runGit(sibBenef, ["commit", "-m", "old benef commit"]);
+      await writeFile(join(sibBenef, "pom.xml"), "<project><version>2</version></project>\n", "utf8");
+
+      // 5. Legitimately session-committed sibling repo: ms-card (HEAD moves after startHead)
+      await initRepoWithBase(sibCard, { "Card.java": "class Card {}\n" });
+      await runGit(sibCard, ["checkout", "-b", "feat/card-sync"]);
+      const cardStartHead = await runGit(sibCard, ["rev-parse", "HEAD"]);
+
+      // Backdate pre-existing dirty files to well before sessionStartedAt
+      const oldSec = Math.floor((Date.now() - 600_000) / 1000);
+      await fsPromises.utimes(join(sibCharly, ".atl", "skill-registry.md"), oldSec, oldSec);
+      await fsPromises.utimes(join(sibBenef, "pom.xml"), oldSec, oldSec);
+      const sessionStartedAt = Date.now() - 10_000;
+
+      // Now perform actual session work:
+      // - Working edits in ms-company-BMB-4561
+      await writeFile(
+        join(wtCompany, "src/ApiNotificationServiceImpl.java"),
+        "class ApiNotificationServiceImpl { void validate() {} }\n",
+        "utf8",
+      );
+      await writeFile(
+        join(wtCompany, "src/WebhookEndpointValidatorUtil.java"),
+        "class WebhookEndpointValidatorUtil {}\n",
+        "utf8",
+      );
+      // - Session commit in ms-card (HEAD moves past cardStartHead)
+      await writeFile(join(sibCard, "Card.java"), "class Card { int v = 2; }\n", "utf8");
+      await runGit(sibCard, ["add", "."]);
+      await runGit(sibCard, ["commit", "-m", "session card commit"]);
+
+      const services = [
+        { id: "ms-company", name: "ms-company", relPath: "ms-company", root: normPathStr(mainCompany), isSibling: false },
+        { id: "ms-company-BMB-4561", name: "ms-company-BMB-4561", relPath: "ms-company-BMB-4561", root: normPathStr(wtCompany), isSibling: true },
+        { id: "agent-charly", name: "agent-charly", relPath: "agent-charly", root: normPathStr(sibCharly), isSibling: true },
+        { id: "ms-beneficiary", name: "ms-beneficiary", relPath: "ms-beneficiary", root: normPathStr(sibBenef), isSibling: true },
+        { id: "ms-card", name: "ms-card", relPath: "ms-card", root: normPathStr(sibCard), isSibling: true },
+      ];
+
+      // Resolve worktree binding from paneCwd pointing to ms-company-BMB-4561
+      const wtInfo = await inspectLocalGitWorktreeMeta(wtCompany);
+      assert.equal(wtInfo.isWorktree, true);
+      const linkedWorktrees = await readLocalLinkedWorktrees(mainCompany);
+      const wtBindings = resolveSessionWorktreeBindings({
+        workspaceRoot: normPathStr(mainCompany),
+        paneCwds: [normPathStr(wtCompany)],
+        linkedWorktreesByMain: new Map([[normPathStr(mainCompany), linkedWorktrees]]),
+        isWindows: false,
+      });
+      assert.equal(wtBindings.activeWorktreeRoots.has(normCmpStr(wtCompany, false)), true);
+      assert.equal(wtBindings.shadowedMainRoots.has(normCmpStr(mainCompany, false)), true);
+
+      // Polluted sessionRepos containing ALL 5 repos (reproducing the bug!)
+      const pollutedSessionRepos = services.map((s) => s.root);
+      const selection = selectSnapshotCandidateRepos(services, {
+        workspaceRoot: normPathStr(mainCompany),
+        paneCwds: [normPathStr(wtCompany)],
+        sessionRepos: pollutedSessionRepos,
+        activeWorktreeRoots: wtBindings.activeWorktreeRoots,
+        shadowedMainRoots: wtBindings.shadowedMainRoots,
+        isWindows: false,
+      });
+      assert.equal(
+        selection.primary.some((s) => s.root === normPathStr(mainCompany)),
+        false,
+        "shadowed main repo ms-company must be excluded from snapshot candidates",
+      );
+
+      const charlyAtlStat = await statFileEntry(join(sibCharly, ".atl", "skill-registry.md"), "A", null, fsPromises);
+      const sessionBaseline = {
+        startedAt: sessionStartedAt,
+        repos: {
+          [normPathStr(wtCompany)]: { startHead: wtStartHead, dirtyFiles: {} },
+          [normPathStr(sibCharly)]: {
+            startHead: charlyStartHead,
+            dirtyFiles: { ".atl/skill-registry.md": { status: "A", sig: charlyAtlStat.sig } },
+          },
+          [normPathStr(sibCard)]: { startHead: cardStartHead, dirtyFiles: {} },
+          // sibBenef is intentionally unbaselined (like legacy files-search pollution)
+        },
+      };
+
+      const prevSessionReposSet = new Set(pollutedSessionRepos.map((r) => normCmpStr(r, false)));
+      const touchedRepos = [];
+      const filesByRepo = new Map();
+
+      for (const svc of selection.primary) {
+        const normRoot = normPathStr(svc.root);
+        const cmpRoot = normCmpStr(normRoot, false);
+        const existingBaseline = findBaselineRepoEntry(sessionBaseline.repos, normRoot, false);
+        const res = await collectServiceSessionSnapshot(
+          { ...svc },
+          null,
+          { baselineRepo: existingBaseline },
+          { exec: realExec, fsPromises },
+        );
+        const inActiveWorktree = wtBindings.activeWorktreeRoots.has(cmpRoot);
+        const inPaneCwd = isSameOrChildPath(normPathStr(wtCompany), normRoot, false);
+        const inWorkspaceRoot = inActiveWorktree;
+        const inSessionRepos = prevSessionReposSet.has(cmpRoot);
+
+        let baselineRepo = existingBaseline;
+        let sessionFiles = [];
+        let visibleWorkingFiles = [];
+        if (baselineRepo) {
+          sessionFiles = partitionSessionUnifiedEntries(res.files, baselineRepo, res.committedPaths, sessionStartedAt).visible;
+          visibleWorkingFiles = partitionSessionUnifiedEntries(res.workingFiles, baselineRepo, null, sessionStartedAt).visible;
+        } else {
+          const isAttributed = Boolean(inActiveWorktree || inPaneCwd || inWorkspaceRoot);
+          const unbaselinedRes = filterUnbaselinedRepoEntries(res.workingFiles, sessionStartedAt, { isAttributed });
+          visibleWorkingFiles = unbaselinedRes.sessionFiles;
+          baselineRepo = {
+            dirtyFiles: unbaselinedRes.backfillDirtyFiles,
+            startHead: res.headHash,
+          };
+          sessionFiles = partitionSessionUnifiedEntries(res.files, baselineRepo, res.committedPaths, sessionStartedAt).visible;
+        }
+
+        const hasActivity = evaluateRepoSessionActivity({
+          hasNewWorkingEdit: visibleWorkingFiles.length > 0,
+          inPaneCwd,
+          inWorkspaceRoot,
+          sameFeatureBranch: false,
+          inSessionRepos,
+          startHead: baselineRepo.startHead || "",
+          headHash: res.headHash || "",
+          repoMatchesTranscript: false,
+          changedFileMatchesTranscript: false,
+        });
+
+        if (hasActivity && sessionFiles.length > 0) {
+          touchedRepos.push(svc.name);
+          filesByRepo.set(svc.name, sessionFiles.map((f) => f.path).sort());
+        }
+      }
+
+      assert.deepEqual(
+        touchedRepos.sort(),
+        ["ms-card", "ms-company-BMB-4561"],
+        "untouched polluted sibling repos (agent-charly, ms-beneficiary) and shadowed ms-company must be pruned",
+      );
+      assert.deepEqual(
+        filesByRepo.get("ms-company-BMB-4561"),
+        ["src/ApiNotificationServiceImpl.java", "src/WebhookEndpointValidatorUtil.java"],
+      );
+      assert.deepEqual(filesByRepo.get("ms-card"), ["Card.java"]);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("regression: cognivisor-tabs guards all shared() reads inside render and panel sync against NullException", () => {
     const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
     const tabsSrc = readFileSync(join(repoRoot, "mods/cognivisor-tabs/main.js"), "utf8");
