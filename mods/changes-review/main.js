@@ -32,6 +32,7 @@ import {
   collectActiveFeatureBranches,
   isMatchingFeatureBranch,
   changedFilesMatchTranscript,
+  normalizeTranscriptForMatching,
   evaluateRepoSessionActivity,
   findBaselineRepoEntry,
   normalizeSessionBaseline,
@@ -518,36 +519,36 @@ async function safeReaddir(p, opts) {
   }
 }
 
+const DISCOVER_FS_CONCURRENCY = 8;
+
 async function fsScanRepos(targetRoot, depth2 = true) {
   if (!targetRoot) return [];
+  // Short-circuit immediately when targetRoot is itself a git repository:
+  // never traverse depth-1/depth-2 subdirectories inside an already-identified repo.
+  if (await safeExists(join(targetRoot, ".git"))) {
+    return [targetRoot];
+  }
   const level1 = await safeReaddir(targetRoot, { withFileTypes: true });
   if (!level1 || !isSupportedDirentList(level1)) return null;
   const found = [];
-  if (await safeExists(join(targetRoot, ".git"))) {
-    found.push(targetRoot);
-  }
-  await Promise.all(
-    level1.map(async (e1) => {
-      if (!direntIsDir(e1) || !e1.name || DISCOVER_SKIP_DIRS.has(e1.name)) return;
-      const p1 = join(targetRoot, e1.name);
-      if (await safeExists(join(p1, ".git"))) {
-        found.push(p1);
-        return;
+  const level1Dirs = level1.filter((e1) => direntIsDir(e1) && e1.name && !DISCOVER_SKIP_DIRS.has(e1.name));
+  await runWithConcurrency(level1Dirs, DISCOVER_FS_CONCURRENCY, async (e1) => {
+    const p1 = join(targetRoot, e1.name);
+    if (await safeExists(join(p1, ".git"))) {
+      found.push(p1);
+      return;
+    }
+    if (!depth2) return;
+    const level2 = await safeReaddir(p1, { withFileTypes: true });
+    if (!level2 || !isSupportedDirentList(level2)) return;
+    const level2Dirs = level2.filter((e2) => direntIsDir(e2) && e2.name && !DISCOVER_SKIP_DIRS.has(e2.name));
+    await runWithConcurrency(level2Dirs, DISCOVER_FS_CONCURRENCY, async (e2) => {
+      const p2 = join(p1, e2.name);
+      if (await safeExists(join(p2, ".git"))) {
+        found.push(p2);
       }
-      if (!depth2) return;
-      const level2 = await safeReaddir(p1, { withFileTypes: true });
-      if (!level2 || !isSupportedDirentList(level2)) return;
-      await Promise.all(
-        level2.map(async (e2) => {
-          if (!direntIsDir(e2) || !e2.name || DISCOVER_SKIP_DIRS.has(e2.name)) return;
-          const p2 = join(p1, e2.name);
-          if (await safeExists(join(p2, ".git"))) {
-            found.push(p2);
-          }
-        })
-      );
-    })
-  );
+    });
+  });
   return found;
 }
 
@@ -564,7 +565,7 @@ async function findLocalGitRoot(startDir, maxDepth = 6) {
   return null;
 }
 
-async function discoverRepos(workspaceRoot, on, isWindows = false, extraCwds = []) {
+async function discoverRepos(workspaceRoot, on, isWindows = false, extraCwds = [], execFn = exec) {
   if (!workspaceRoot) return [];
 
   let discovered = [];
@@ -580,17 +581,19 @@ async function discoverRepos(workspaceRoot, on, isWindows = false, extraCwds = [
     if (isWindows) {
       try {
         const escaped = targetRoot.replace(/'/g, "''");
-        const depthFlag = depth2 ? "-Depth 2" : "-Depth 1";
         const psScript = `
           $root = '${escaped}';
+          if (Test-Path -LiteralPath (Join-Path $root '.git')) { Write-Output $root; exit 0 };
+          $skip = @('node_modules','target','dist','build','.git','vendor','.venv','__pycache__','.next','.nuxt','.idea','.vscode','.gradle','.cache','out','bin','obj','coverage','tmp','temp');
           $res = @();
-          if (Test-Path -LiteralPath (Join-Path $root '.git')) { $res += $root };
-          Get-ChildItem -LiteralPath $root -Directory ${depthFlag} -Force -ErrorAction SilentlyContinue | Where-Object {
-            $_.FullName -notmatch '[\\\\/](node_modules|target|dist|build|\\.git|vendor|\\.venv)[\\\\/]' -and (Test-Path -LiteralPath (Join-Path $_.FullName '.git'))
-          } | ForEach-Object { $res += $_.FullName };
+          foreach ($d1 in (Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+            if ($skip -contains $d1.Name) { continue };
+            if (Test-Path -LiteralPath (Join-Path $d1.FullName '.git')) { $res += $d1.FullName; continue };
+            ${depth2 ? "foreach ($d2 in (Get-ChildItem -LiteralPath $d1.FullName -Directory -Force -ErrorAction SilentlyContinue)) { if ($skip -contains $d2.Name) { continue }; if (Test-Path -LiteralPath (Join-Path $d2.FullName '.git')) { $res += $d2.FullName } }" : ""}
+          };
           $res | Select-Object -Unique
         `.trim();
-        const r = await exec("powershell", ["-NoProfile", "-Command", psScript], { on, timeout: DEFAULT_GIT_EXEC_TIMEOUT_MS }).catch(() => null);
+        const r = await execFn("powershell", ["-NoProfile", "-Command", psScript], { on, timeout: DEFAULT_GIT_EXEC_TIMEOUT_MS }).catch(() => null);
         if (r && r.code === 0 && r.stdout) {
           return r.stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
         }
@@ -598,10 +601,10 @@ async function discoverRepos(workspaceRoot, on, isWindows = false, extraCwds = [
       return [];
     }
     const script = depth2
-      ? 'root="$1"; if [ -e "$root/.git" ]; then printf "%s\\n" "$root"; fi; for d in "$root"/* "$root"/*/*; do [ -e "$d/.git" ] || continue; case "$d" in */node_modules/*|*/target/*|*/dist/*|*/build/*|*/.git/*|*/vendor/*|*/.venv/*) continue ;; esac; printf "%s\\n" "$d"; done'
+      ? 'root="$1"; if [ -e "$root/.git" ]; then printf "%s\\n" "$root"; exit 0; fi; for d in "$root"/* "$root"/*/*; do [ -e "$d/.git" ] || continue; case "$d" in */node_modules/*|*/target/*|*/dist/*|*/build/*|*/.git/*|*/vendor/*|*/.venv/*) continue ;; esac; printf "%s\\n" "$d"; done'
       : 'root="$1"; for d in "$root"/*; do [ -e "$d/.git" ] || continue; case "$d" in */node_modules/*|*/target/*|*/dist/*|*/build/*|*/.git/*|*/vendor/*|*/.venv/*) continue ;; esac; printf "%s\\n" "$d"; done';
     try {
-      const r = await exec("sh", ["-c", script, "repos", targetRoot], { on, timeout: DEFAULT_GIT_EXEC_TIMEOUT_MS }).catch(() => null);
+      const r = await execFn("sh", ["-c", script, "repos", targetRoot], { on, timeout: DEFAULT_GIT_EXEC_TIMEOUT_MS }).catch(() => null);
       if (r && r.code === 0 && r.stdout) {
         return r.stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       }
@@ -954,6 +957,7 @@ export default class ChangesReview extends View {
     this.commentInput.on("blur", (_e, cx) => { this.typingComment = false; cx.notify(); });
 
     if (!this.isViewer) {
+      this.logger?.startEventLoopMonitor?.(cx, { getPhase: () => this.refreshPhase });
       if (this.wasVisible) this.refresh(cx);
       this.pollTask = cx.timer.every(30000, (cx) => {
         if (isChangesVisible()) this.refresh(cx);
@@ -1772,7 +1776,13 @@ export default class ChangesReview extends View {
   }
 
   stopAllWatchers() {
-    if (this.watchedRoots) this.watchedRoots.clear();
+    if (this.watchedRoots) {
+      for (const entry of this.watchedRoots.values()) {
+        try { entry?.handle?.cancel?.(); } catch {}
+      }
+      this.watchedRoots.clear();
+    }
+    this.logger?.trackWatchers?.(0);
     if (this.watchDebounceTask) {
       try { this.watchDebounceTask.cancel(); } catch {}
       this.watchDebounceTask = null;
@@ -1818,20 +1828,27 @@ export default class ChangesReview extends View {
         }
       }
     }
-    for (const existingNorm of [...this.watchedRoots.keys()]) {
-      if (!desired.has(existingNorm)) this.watchedRoots.delete(existingNorm);
+    for (const [existingNorm, existingEntry] of [...this.watchedRoots.entries()]) {
+      if (!desired.has(existingNorm)) {
+        try { existingEntry?.handle?.cancel?.(); } catch {}
+        this.watchedRoots.delete(existingNorm);
+      }
     }
     for (const [normRoot, entry] of desired.entries()) {
       const { rawRoot, isWorktreeGitDir } = entry;
       if (this.watchedRoots.has(normRoot)) continue;
       const token = Symbol(normRoot);
-      this.watchedRoots.set(normRoot, token);
+      const watchEntry = { token, handle: null };
+      this.watchedRoots.set(normRoot, watchEntry);
       const ctx = this.context;
       cx.spawn(async (cx) => {
-        while (this.watchedRoots.get(normRoot) === token && this.context === ctx) {
+        while (this.watchedRoots.get(normRoot)?.token === token && this.context === ctx) {
           try {
-            const changed = await watchFolder(rawRoot);
-            if (this.watchedRoots.get(normRoot) !== token || this.context !== ctx) break;
+            const handle = watchFolder(rawRoot);
+            watchEntry.handle = handle;
+            const changed = await handle;
+            if (watchEntry.handle === handle) watchEntry.handle = null;
+            if (this.watchedRoots.get(normRoot)?.token !== token || this.context !== ctx) break;
             const relevant = isWorktreeGitDir
               ? isRelevantWorktreeGitDirChange(changed, rawRoot)
               : hasRelevantWatchChange(changed, rawRoot);
@@ -1842,12 +1859,14 @@ export default class ChangesReview extends View {
             }
             this.scheduleRefresh(cx, WATCH_DEBOUNCE_MS);
           } catch {
-            if (this.watchedRoots.get(normRoot) !== token || this.context !== ctx) break;
+            watchEntry.handle = null;
+            if (this.watchedRoots.get(normRoot)?.token !== token || this.context !== ctx) break;
             await cx.sleep(3000);
           }
         }
       });
     }
+    this.logger?.trackWatchers?.(this.watchedRoots.size, cx);
   }
 
   selectWorkspaceWorktree(targetRootOrMain, cx) {
@@ -2055,7 +2074,8 @@ export default class ChangesReview extends View {
     this.loading = true;
     const gen = ++this.refreshGen;
     const refreshStartedAt = Date.now();
-    const watchdogMs = this.isWindows ? WINDOWS_REFRESH_WATCHDOG_MS : DEFAULT_REFRESH_WATCHDOG_MS;
+    const isWindows = Boolean(this.isWindows || /^[a-zA-Z]:[\\/]/.test(String(workspaceRoot || "")));
+    const watchdogMs = isWindows ? WINDOWS_REFRESH_WATCHDOG_MS : DEFAULT_REFRESH_WATCHDOG_MS;
     this.refreshPhase = "discover";
     if (this.refreshWatchdogTask) {
       try { this.refreshWatchdogTask.cancel(); } catch {}
@@ -2082,7 +2102,6 @@ export default class ChangesReview extends View {
       });
     }
     const isStale = () => this._viewerClosed || gen !== this.refreshGen || key() !== context;
-    const isWindows = this.isWindows;
     const allPanesList = panes() || [];
     const extraCwds = sessionTabId
       ? Array.from(new Set(allPanesList.filter((p) => p?.cwd && p.tab === sessionTabId).map((p) => p.cwd)))
@@ -2119,10 +2138,27 @@ export default class ChangesReview extends View {
           const reads = await Promise.all(
             tabTermAddrs.slice(0, 3).map((addr) => hcReadBounded(["read", "--lines", "180", addr], cx))
           );
-          sessionTranscriptText = reads.map(extractHcReadText).filter(Boolean).join("\n").replace(/\\/g, "/");
+          const rawTranscript = reads.map(extractHcReadText).filter(Boolean).join("\n");
+          sessionTranscriptText = normalizeTranscriptForMatching(rawTranscript, false);
           this.lastTranscriptScan = { sig: trSig, ts: nowTs, text: sessionTranscriptText };
           return sessionTranscriptText;
         };
+
+        const trackedExec = async (cmd, args, execOpts) => {
+          this.logger?.trackSpawn?.(cmd, cx);
+          const t0 = Date.now();
+          const out = await exec(cmd, args, execOpts);
+          this.logger?.perfIfSlow?.("perf.slowExec", Date.now() - t0, 1000, {
+            cmd: String(cmd || ""),
+            arg0: Array.isArray(args) && args.length > 0 ? String(args[0]) : "",
+            phase: this.refreshPhase || "",
+          }, cx);
+          return out;
+        };
+        const boundedExec = wrapBoundedExec(trackedExec, {
+          timeoutMs: DEFAULT_GIT_EXEC_TIMEOUT_MS,
+          timer: cx?.timer || null,
+        });
 
         let candidateServices;
         const usingBusCandidates = Boolean(busFresh && Array.isArray(bus?.candidates) && bus.candidates.length > 0);
@@ -2135,8 +2171,13 @@ export default class ChangesReview extends View {
             candidateServices = this.candidateCache.services.map((s) => ({ ...s }));
           } else {
             this.refreshPhase = "discover";
-            candidateServices = await discoverRepos(workspaceRoot, on, isWindows, extraCwds);
+            const discoverStart = Date.now();
+            candidateServices = await discoverRepos(workspaceRoot, on, isWindows, extraCwds, boundedExec);
             if (isStale()) return;
+            this.logger?.perfIfSlow?.("perf.discoverSlow", Date.now() - discoverStart, 1500, {
+              candidatesCount: Array.isArray(candidateServices) ? candidateServices.length : 0,
+              workspaceRoot,
+            }, cx);
             this.candidateCache = { key: cacheKey, services: candidateServices.map((s) => ({ ...s })), ts: Date.now() };
           }
         }
@@ -2165,10 +2206,6 @@ export default class ChangesReview extends View {
         if (isStale()) return;
 
         const SNAPSHOT_CONCURRENCY = 4;
-        const boundedExec = wrapBoundedExec(exec, {
-          timeoutMs: DEFAULT_GIT_EXEC_TIMEOUT_MS,
-          timer: cx?.timer || null,
-        });
 
         // Discover Git linked worktrees (zero-git local `.git/worktrees` reads; single lock-free
         // `git worktree list --porcelain` fallback over SSH) and resolve per-tab worktree isolation
@@ -2559,6 +2596,9 @@ export default class ChangesReview extends View {
             sessionTranscript = await ensureSessionTranscript("transcript");
             if (isStale()) return;
           }
+          const normSessionTranscript = sessionTranscript
+            ? normalizeTranscriptForMatching(sessionTranscript, isWindows)
+            : "";
 
           for (const res of serviceResults) {
             const normRoot = normPathStr(res.service?.root);
@@ -2575,8 +2615,13 @@ export default class ChangesReview extends View {
             const inWorkspaceRoot = Boolean((cmpRoot && cmpWs && cmpRoot === cmpWs) || inActiveWorktree);
             const sameFeatureBranch = isMatchingFeatureBranch(res.branch || res.service?.branch, activeFeatureBranches);
             const inSessionRepos = Boolean(cmpRoot && prevSessionRepos.has(cmpRoot));
-            const matchedTranscript = repoMatchesTranscript(res.service, rawUnifiedFiles, sessionTranscript);
-            const changedFileMatchedTranscript = changedFilesMatchTranscript(res.service, rawUnifiedFiles, sessionTranscript, isWindows);
+            const needsTranscriptCheck = Boolean(normSessionTranscript && !inWorkspaceRoot && !inPaneCwd && !sameFeatureBranch);
+            const matchedTranscript = needsTranscriptCheck
+              ? repoMatchesTranscript(res.service, rawUnifiedFiles, sessionTranscript)
+              : false;
+            const changedFileMatchedTranscript = needsTranscriptCheck
+              ? changedFilesMatchTranscript(res.service, rawUnifiedFiles, normSessionTranscript, isWindows, true)
+              : false;
 
             let sessionFiles = [];
             let visibleWorkingFiles = [];

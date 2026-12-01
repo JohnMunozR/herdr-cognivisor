@@ -16,6 +16,9 @@ import {
   buildDiagnosticReport,
   formatReportFilename,
   selectReportsToPrune,
+  isProbableOomError,
+  formatCrashRecord,
+  summarizePerformanceMetrics,
 } from "../shared/diagnostics-logic.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -208,5 +211,70 @@ describe("shared diagnostics engine & cross-mod sync parity", () => {
       capped.map((e) => `${e.ts}:${e.event}`),
       ["1500:render.failed", "2000:mod.init"],
     );
+  });
+
+  it("detects probable OOM errors, formats sanitized single-line crash JSONL, and summarizes performance metrics", () => {
+    const oomErr = serializeError(Object.assign(new Error("out of memory"), { name: "InternalError" }));
+    const nullErr = serializeError(null);
+    const normalErr = serializeError(new Error("git timed out"));
+
+    assert.equal(isProbableOomError(oomErr, false), true);
+    assert.equal(isProbableOomError(nullErr, false), false);
+    assert.equal(isProbableOomError(nullErr, true), true);
+    assert.equal(isProbableOomError(normalErr, true), false);
+
+    const line = formatCrashRecord({
+      ts: 1700000000000,
+      mod: "changes-review",
+      event: "render.failed",
+      phase: "baseline-init",
+      workspaceRoot: "C:\\Users\\alice\\Dev\\ms-company",
+      activeWatchers: 12,
+      recentSpawns10s: 25,
+      probableOom: true,
+      error: nullErr,
+      data: { token: "ghp_secret1234567890", filesCount: 88 },
+    });
+    assert.equal(line.includes("\n"), false, "crash JSONL record must be single-line");
+    const parsed = JSON.parse(line);
+    assert.equal(parsed.probableOom, true);
+    assert.equal(parsed.workspaceRoot, "~\\Dev\\ms-company");
+    assert.equal(parsed.data.token, "[redacted]");
+    assert.equal(parsed.activeWatchers, 12);
+    assert.equal(parsed.recentSpawns10s, 25);
+
+    const report = buildDiagnosticReport({
+      trigger: "auto-crash",
+      streams: [
+        {
+          mod: "changes-review",
+          entries: [
+            { ts: 1000, seq: 1, level: "perf", event: "perf.discoverSlow", durationMs: 3200, data: { candidatesCount: 91 } },
+            { ts: 2000, seq: 2, level: "perf", event: "perf.eventLoopStall", durationMs: 1900, data: { phase: "snapshots" } },
+            { ts: 3000, seq: 3, level: "warn", event: "perf.spawnStorm", data: { count: 24 } },
+            { ts: 4000, seq: 4, level: "warn", event: "perf.watcherHigh", data: { activeWatchers: 28 } },
+          ],
+        },
+      ],
+    });
+    assert.equal(report.summary.perfCount, 2);
+    assert.equal(report.performance.perfEventCount, 2);
+    assert.equal(report.performance.eventLoopStalls, 1);
+    assert.equal(report.performance.spawnStorms, 1);
+    assert.equal(report.performance.watcherWarnings, 1);
+    assert.equal(report.performance.topSlowOps[0].event, "perf.discoverSlow");
+    assert.equal(report.performance.topSlowOps[0].durationMs, 3200);
+
+    const crashName = formatReportFilename(new Date(2026, 11, 1, 14, 30, 5), "cognivisor-crash");
+    assert.equal(crashName, "cognivisor-crash-20261201-143005.json");
+    const pruned = selectReportsToPrune(
+      [
+        { name: "cognivisor-crash-20261201-143005.json", mtimeMs: 3000 },
+        { name: "cognivisor-report-20261201-140000.json", mtimeMs: 2000 },
+        { name: "cognivisor-crash-20261101-120000.json", mtimeMs: 1000 },
+      ],
+      { maxFiles: 2, maxAgeMs: 999999999, now: 4000 },
+    );
+    assert.deepEqual(pruned, ["cognivisor-crash-20261101-120000.json"]);
   });
 });

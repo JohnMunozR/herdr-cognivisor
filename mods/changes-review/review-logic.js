@@ -40,6 +40,9 @@ import {
   readLocalLinkedWorktrees as readLocalLinkedWorktreesShared,
   parseGitWorktreeListPorcelain,
   extractWorktreeAddTargetsFromTranscript,
+  serviceMentionedInTranscript as sharedServiceMentionedInTranscript,
+  normalizeTranscriptForMatching,
+  includesBoundedToken,
   resolveSessionWorktreeBindings,
   runWithConcurrency,
   selectSnapshotCandidateRepos,
@@ -918,31 +921,8 @@ export function isMatchingFeatureBranch(branch, activeFeatureBranches) {
  * Used both for pre-snapshot sibling filtering (avoiding git scans on unrelated siblings)
  * and inside strict post-snapshot `changedFilesMatchTranscript` attribution.
  */
-export function serviceMentionedInTranscript(service, transcript, isWindows = false) {
-  if (!service || !transcript) return false;
-  const rawTr = String(transcript).replace(/\\/g, "/");
-  if (!rawTr) return false;
-  const tr = isWindows ? rawTr.toLowerCase() : rawTr;
-
-  const normRoot = normPathStr(service.root || "");
-  const cmpRoot = isWindows ? normRoot.toLowerCase() : normRoot;
-  const relPath = normPathStr(service.relPath || "");
-  const cmpRel = isWindows ? relPath.toLowerCase() : relPath;
-  const svcName = String(service.name || "").trim();
-  const cmpName = isWindows ? svcName.toLowerCase() : svcName;
-
-  if (cmpRoot && tr.includes(cmpRoot)) {
-    return true;
-  }
-  if (cmpRel && cmpRel.length >= 2) {
-    const relRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(cmpRel)}(?:[\\/\\s"'\`),:]|$)`);
-    if (relRe.test(tr)) return true;
-  }
-  if (cmpName && cmpName.length >= 3) {
-    const nameRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(cmpName)}(?:[\\/\\s"'\`),:]|$)`);
-    if (nameRe.test(tr)) return true;
-  }
-  return false;
+export function serviceMentionedInTranscript(service, transcript, isWindows = false, preNormalized = false) {
+  return sharedServiceMentionedInTranscript(service, transcript, isWindows, preNormalized);
 }
 
 /**
@@ -951,11 +931,10 @@ export function serviceMentionedInTranscript(service, transcript, isWindows = fa
  * (full relative path or specific non-generic basename) to appear in the session's agent transcript.
  * Prevents read-only reference lookups (e.g. reading `../ms-card/pom.xml`) from pulling in unrelated repos.
  */
-export function changedFilesMatchTranscript(service, changedFiles, transcript, isWindows = false) {
+export function changedFilesMatchTranscript(service, changedFiles, transcript, isWindows = false, preNormalized = false) {
   if (!service || !transcript || !Array.isArray(changedFiles) || changedFiles.length === 0) return false;
-  if (!serviceMentionedInTranscript(service, transcript, isWindows)) return false;
-  const rawTr = String(transcript).replace(/\\/g, "/");
-  const tr = isWindows ? rawTr.toLowerCase() : rawTr;
+  const tr = preNormalized ? String(transcript) : normalizeTranscriptForMatching(transcript, isWindows);
+  if (!tr || !sharedServiceMentionedInTranscript(service, tr, isWindows, true)) return false;
 
   for (const f of changedFiles) {
     const rel = normBaselineRel(f?.path || f?.relFile || "");
@@ -968,8 +947,9 @@ export function changedFilesMatchTranscript(service, changedFiles, transcript, i
     const base = slashIdx >= 0 ? rel.slice(slashIdx + 1) : rel;
     if (base.length >= 8 && !GENERIC_TRANSCRIPT_FILENAMES.has(base.toLowerCase())) {
       const cmpBase = isWindows ? base.toLowerCase() : base;
-      const baseRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(cmpBase)}(?:[\\s"'\`),:?.]|$)`);
-      if (baseRe.test(tr)) return true;
+      if (includesBoundedToken(tr, cmpBase, { allowSlashAfter: false, allowQuestionDotAfter: true })) {
+        return true;
+      }
     }
   }
   return false;
@@ -1558,6 +1538,8 @@ export {
   parseWorktreeMainRepoFromGitDir,
   parseGitWorktreeListPorcelain,
   extractWorktreeAddTargetsFromTranscript,
+  normalizeTranscriptForMatching,
+  includesBoundedToken,
   resolveSessionWorktreeBindings,
   runWithConcurrency,
   selectSnapshotCandidateRepos,

@@ -787,22 +787,15 @@ export async function ensureWorkspaceIndex({ root, on = null, isWindows = false,
           markRgAvailable(onKey, Boolean(probe && probe.code === 0));
         }
       } else {
-        const rgLineCap = MAX_OVERLAY_FILES + 1;
-        const psGlobs = COMMON_IGNORE_GLOBS.map(g => `'${g.replace(/'/g, "''")}'`).join(",");
-        const psCmd = `if (-not (Get-Command rg -ErrorAction SilentlyContinue)) { exit 127 }; & rg --files --hidden --path-separator / --threads 4 @(${psGlobs}) 2>$null | Select-Object -First ${rgLineCap}`;
-        rgRes = await exec(
-          "powershell",
-          ["-NoProfile", "-Command", psCmd],
-          { cwd: root, on, timeout: 10000 }
-        ).catch(() => null);
-        if (rgRes && rgRes.code === 127) {
-          markRgAvailable(onKey, false);
-          rgRes = null;
-        } else if (rgRes) {
+        // Invoke `rg` directly on Windows (avoiding cold-start powershell.exe wrapper per reindex).
+        const rgArgs = ["--files", "--hidden", "--path-separator", "/", "--threads", "4", ...COMMON_IGNORE_GLOBS];
+        rgRes = await exec("rg", rgArgs, { cwd: root, on, timeout: 10000 }).catch(() => null);
+        if (rgRes && rgRes.code === 0) {
           markRgAvailable(onKey, true);
         } else {
           const probe = await exec("rg", ["--version"], { on, timeout: 2500 }).catch(() => null);
           markRgAvailable(onKey, Boolean(probe && probe.code === 0));
+          if (!probe || probe.code !== 0) rgRes = null;
         }
       }
     }

@@ -203,7 +203,7 @@ export default class CognivisorSidebar extends View {
     if (!this.isCheckMode) {
       this.refreshMachines(cx);
       cx.timer.every(15000, (c) => this.refreshMachines(c));
-      cx.timer.every(250, (c) => this.checkNewSpaces(c));
+      cx.timer.every(1000, (c) => this.checkNewSpaces(c));
     }
   }
 
@@ -488,6 +488,7 @@ export default class CognivisorSidebar extends View {
     if (this.watching.has(repo)) return;
     const pending = watchFolder(repo);
     this.watching.set(repo, pending);
+    let debounceTimer = null;
     cx.spawn(async (c) => {
       let current = pending;
       try {
@@ -497,11 +498,25 @@ export default class CognivisorSidebar extends View {
           const mine = JSON.stringify([null, repo]);
           const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
           if (!keys.length) break;
-          this.refreshGit(keys, c);
+          if (debounceTimer) {
+            try { debounceTimer.cancel?.(); } catch {}
+          }
+          if (c?.timer?.after) {
+            debounceTimer = c.timer.after(800, (tc) => {
+              debounceTimer = null;
+              const liveKeys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
+              if (liveKeys.length) this.refreshGit(liveKeys, tc);
+            });
+          } else {
+            this.refreshGit(keys, c);
+          }
           current = watchFolder(repo);
           this.watching.set(repo, current);
         }
       } catch {}
+      if (debounceTimer) {
+        try { debounceTimer.cancel?.(); } catch {}
+      }
       if (this.watching.get(repo) === current) this.watching.delete(repo);
     });
   }

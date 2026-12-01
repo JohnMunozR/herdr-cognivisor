@@ -374,36 +374,34 @@ async function safeReaddir(p, opts) {
   }
 }
 
+const DISCOVER_FS_CONCURRENCY = 8;
+
 async function fsScanRepos(targetRoot, depth2 = true) {
   if (!targetRoot) return [];
+  if (await safeExists(join(targetRoot, ".git"))) {
+    return [targetRoot];
+  }
   const level1 = await safeReaddir(targetRoot, { withFileTypes: true });
   if (!level1 || !isSupportedDirentList(level1)) return null;
   const found = [];
-  if (await safeExists(join(targetRoot, ".git"))) {
-    found.push(targetRoot);
-  }
-  await Promise.all(
-    level1.map(async (e1) => {
-      if (!direntIsDir(e1) || !e1.name || DISCOVER_SKIP_DIRS.has(e1.name)) return;
-      const p1 = join(targetRoot, e1.name);
-      if (await safeExists(join(p1, ".git"))) {
-        found.push(p1);
-        return;
+  const level1Dirs = level1.filter((e1) => direntIsDir(e1) && e1.name && !DISCOVER_SKIP_DIRS.has(e1.name));
+  await runWithConcurrency(level1Dirs, DISCOVER_FS_CONCURRENCY, async (e1) => {
+    const p1 = join(targetRoot, e1.name);
+    if (await safeExists(join(p1, ".git"))) {
+      found.push(p1);
+      return;
+    }
+    if (!depth2) return;
+    const level2 = await safeReaddir(p1, { withFileTypes: true });
+    if (!level2 || !isSupportedDirentList(level2)) return;
+    const level2Dirs = level2.filter((e2) => direntIsDir(e2) && e2.name && !DISCOVER_SKIP_DIRS.has(e2.name));
+    await runWithConcurrency(level2Dirs, DISCOVER_FS_CONCURRENCY, async (e2) => {
+      const p2 = join(p1, e2.name);
+      if (await safeExists(join(p2, ".git"))) {
+        found.push(p2);
       }
-      if (!depth2) return;
-      const level2 = await safeReaddir(p1, { withFileTypes: true });
-      if (!level2 || !isSupportedDirentList(level2)) return;
-      await Promise.all(
-        level2.map(async (e2) => {
-          if (!direntIsDir(e2) || !e2.name || DISCOVER_SKIP_DIRS.has(e2.name)) return;
-          const p2 = join(p1, e2.name);
-          if (await safeExists(join(p2, ".git"))) {
-            found.push(p2);
-          }
-        })
-      );
-    })
-  );
+    });
+  });
   return found;
 }
 
@@ -432,17 +430,19 @@ async function discoverRepoRoots(workspaceRoot, on, isWindows = false, extraCwds
     if (isWindows) {
       try {
         const escaped = targetRoot.replace(/'/g, "''");
-        const depthFlag = depth2 ? "-Depth 2" : "-Depth 1";
         const psScript = `
           $root = '${escaped}';
+          if (Test-Path -LiteralPath (Join-Path $root '.git')) { Write-Output $root; exit 0 };
+          $skip = @('node_modules','target','dist','build','.git','vendor','.venv','__pycache__','.next','.nuxt','.idea','.vscode','.gradle','.cache','out','bin','obj','coverage','tmp','temp');
           $res = @();
-          if (Test-Path -LiteralPath (Join-Path $root '.git')) { $res += $root };
-          Get-ChildItem -LiteralPath $root -Directory ${depthFlag} -Force -ErrorAction SilentlyContinue | Where-Object {
-            $_.FullName -notmatch '[\\\\/](node_modules|target|dist|build|\\.git|vendor|\\.venv)[\\\\/]' -and (Test-Path -LiteralPath (Join-Path $_.FullName '.git'))
-          } | ForEach-Object { $res += $_.FullName };
+          foreach ($d1 in (Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+            if ($skip -contains $d1.Name) { continue };
+            if (Test-Path -LiteralPath (Join-Path $d1.FullName '.git')) { $res += $d1.FullName; continue };
+            ${depth2 ? "foreach ($d2 in (Get-ChildItem -LiteralPath $d1.FullName -Directory -Force -ErrorAction SilentlyContinue)) { if ($skip -contains $d2.Name) { continue }; if (Test-Path -LiteralPath (Join-Path $d2.FullName '.git')) { $res += $d2.FullName } }" : ""}
+          };
           $res | Select-Object -Unique
         `.trim();
-        const r = await exec("powershell", ["-NoProfile", "-Command", psScript], { on }).catch(() => null);
+        const r = await exec("powershell", ["-NoProfile", "-Command", psScript], { on, timeout: GIT_EXEC_TIMEOUT_MS }).catch(() => null);
         if (r && r.code === 0 && r.stdout) {
           return r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         }
@@ -1017,7 +1017,13 @@ export default class GitHistory extends View {
   }
 
   stopAllWatchers() {
-    if (this.watchedGitDirs) this.watchedGitDirs.clear();
+    if (this.watchedGitDirs) {
+      for (const entry of this.watchedGitDirs.values()) {
+        try { entry?.handle?.cancel?.(); } catch {}
+      }
+      this.watchedGitDirs.clear();
+    }
+    this.logger?.trackWatchers?.(0);
     if (this.watchDebounceTask) {
       try { this.watchDebounceTask.cancel(); } catch {}
       this.watchDebounceTask = null;
@@ -1075,21 +1081,30 @@ export default class GitHistory extends View {
       if (this.closed) return;
       const normGitDir = normPathStr(gitDir);
       if (!normGitDir || this.watchedGitDirs.has(normGitDir)) {
-        for (const existing of [...this.watchedGitDirs.keys()]) {
-          if (existing !== normGitDir) this.watchedGitDirs.delete(existing);
+        for (const [existing, existingEntry] of [...this.watchedGitDirs.entries()]) {
+          if (existing !== normGitDir) {
+            try { existingEntry?.handle?.cancel?.(); } catch {}
+            this.watchedGitDirs.delete(existing);
+          }
         }
+        this.logger?.trackWatchers?.(this.watchedGitDirs.size, asyncCx);
         return;
       }
 
       this.stopAllWatchers();
       const token = Symbol(normGitDir);
-      this.watchedGitDirs.set(normGitDir, token);
+      const watchEntry = { token, handle: null };
+      this.watchedGitDirs.set(normGitDir, watchEntry);
+      this.logger?.trackWatchers?.(this.watchedGitDirs.size, asyncCx);
       const ctxKey = this.context;
 
-      while (this.watchedGitDirs.get(normGitDir) === token && this.context === ctxKey && !this.closed) {
+      while (this.watchedGitDirs.get(normGitDir)?.token === token && this.context === ctxKey && !this.closed) {
         try {
-          const changed = await watchFolder(gitDir);
-          if (this.watchedGitDirs.get(normGitDir) !== token || this.context !== ctxKey || this.closed) break;
+          const handle = watchFolder(gitDir);
+          watchEntry.handle = handle;
+          const changed = await handle;
+          if (watchEntry.handle === handle) watchEntry.handle = null;
+          if (this.watchedGitDirs.get(normGitDir)?.token !== token || this.context !== ctxKey || this.closed) break;
           if (normPathStr(this.selectedRepo?.root) !== repoRoot) break;
           const paths = Array.isArray(changed) ? changed : (changed ? [changed] : []);
           const hasRelevant = paths.length === 0 || paths.some((p) => !shouldIgnoreGitWatchEvent(p));
@@ -1100,7 +1115,8 @@ export default class GitHistory extends View {
           }
           this.scheduleWatchRefresh(asyncCx, WATCH_DEBOUNCE_MS);
         } catch {
-          if (this.watchedGitDirs.get(normGitDir) !== token || this.context !== ctxKey || this.closed) break;
+          watchEntry.handle = null;
+          if (this.watchedGitDirs.get(normGitDir)?.token !== token || this.context !== ctxKey || this.closed) break;
           await asyncCx.sleep(5000);
         }
       }

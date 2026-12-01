@@ -6,7 +6,10 @@ import { fileURLToPath } from "node:url";
 import {
   selectVisibleSessionRepoRoots,
   selectSnapshotCandidateRepos,
+  selectRelevantDeferredRepos,
   resolveSessionWorktreeBindings,
+  normalizeTranscriptForMatching,
+  MAX_TRANSCRIPT_MATCH_CHARS,
   WORKTREE_MAIN_OVERRIDE,
 } from "../shared/session-repos-logic.js";
 
@@ -126,5 +129,33 @@ describe("shared session-repos-logic & cross-mod sync parity", () => {
     assert.equal(WORKTREE_MAIN_OVERRIDE, "__main__");
     const emptyPart = selectSnapshotCandidateRepos([]);
     assert.deepEqual(emptyPart, { primary: [], corePrimary: [], secondaryPrimary: [], deferred: [] });
+  });
+
+  test("regression: normalizeTranscriptForMatching clamps oversized transcripts and selectRelevantDeferredRepos scales across 100 siblings without RegExp churn", () => {
+    const hugePrefix = "x".repeat(250_000) + "\n";
+    const tail = "Edited C:\\Dev\\Global66\\ms-card\\src\\CardService.java\n";
+    const hugeTranscript = hugePrefix + tail;
+    const norm = normalizeTranscriptForMatching(hugeTranscript, true);
+    assert.equal(norm.length, MAX_TRANSCRIPT_MATCH_CHARS);
+    assert.equal(norm.includes("c:/dev/global66/ms-card/src/cardservice.java"), true);
+
+    const siblings = Array.from({ length: 100 }, (_, i) => ({
+      id: `../svc-${i}`,
+      name: i === 42 ? "ms-card" : `svc-${i}`,
+      relPath: i === 42 ? "../ms-card" : `../svc-${i}`,
+      root: i === 42 ? "C:/Dev/Global66/ms-card" : `C:/Dev/Global66/svc-${i}`,
+      isSibling: true,
+    }));
+
+    const t0 = Date.now();
+    const matched = selectRelevantDeferredRepos(siblings, {
+      transcript: hugeTranscript,
+      activeFeatureBranches: new Set(["feat/demo"]),
+      probedBranches: new Map(),
+      isWindows: true,
+    });
+    const elapsedMs = Date.now() - t0;
+    assert.deepEqual(matched.map((s) => s.name), ["ms-card"]);
+    assert.ok(elapsedMs < 500, `Expected 100-sibling scan to finish quickly, took ${elapsedMs}ms`);
   });
 });

@@ -8,6 +8,11 @@ export const DEFAULT_MAX_REPORT_FILES = 10;
 export const DEFAULT_REPORT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_MAX_STRING_LEN = 512;
 export const DEFAULT_MAX_STACK_LEN = 2048;
+export const DEFAULT_MAX_CRASH_LOG_BYTES = 512 * 1024;
+export const DEFAULT_SPAWN_STORM_WINDOW_MS = 10_000;
+export const DEFAULT_SPAWN_STORM_THRESHOLD = 20;
+export const DEFAULT_WATCHER_HIGH_THRESHOLD = 24;
+export const DEFAULT_EVENT_LOOP_STALL_MS = 1500;
 
 const FORBIDDEN_KEY_SET = new Set([
   "content",
@@ -344,6 +349,105 @@ export function mergeDiagnosticStreams(streams, opts = {}) {
 }
 
 /**
+ * Return true when a serialized error looks like a QuickJS out-of-memory failure.
+ */
+export function isProbableOomError(serializedErr, recentOom = false) {
+  if (!serializedErr || typeof serializedErr !== "object") return false;
+  const name = String(serializedErr.name || "");
+  const msg = String(serializedErr.message || "").toLowerCase();
+  if (name === "InternalError" && (msg.includes("out of memory") || msg === "")) {
+    return true;
+  }
+  if (recentOom && name === "NullException") {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Format a compact, sanitized single-line JSONL crash record safe to write even under memory pressure.
+ */
+export function formatCrashRecord({
+  ts = Date.now(),
+  mod = "unknown",
+  event = "error",
+  phase = "",
+  workspaceRoot = "",
+  activeWatchers = 0,
+  recentSpawns10s = 0,
+  probableOom = false,
+  error = null,
+  data = undefined,
+} = {}) {
+  const serErr = error && typeof error === "object" && typeof error.type === "string" && typeof error.name === "string"
+    ? error
+    : serializeError(error);
+  const record = {
+    ts: Number.isFinite(Number(ts)) ? Math.trunc(Number(ts)) : Date.now(),
+    mod: redactString(mod || "unknown", { maskHomeDir: false, maxLen: 64 }),
+    event: redactString(event || "error", { maskHomeDir: false, maxLen: 120 }),
+    ...(phase ? { phase: redactString(phase, { maskHomeDir: false, maxLen: 64 }) } : {}),
+    ...(workspaceRoot ? { workspaceRoot: redactString(workspaceRoot, { maskHomeDir: true, maxLen: 256 }) } : {}),
+    activeWatchers: Number(activeWatchers) || 0,
+    recentSpawns10s: Number(recentSpawns10s) || 0,
+    ...(probableOom ? { probableOom: true } : {}),
+    error: {
+      type: String(serErr.type || "error"),
+      name: redactString(serErr.name || "Error", { maskHomeDir: true, maxLen: 120 }),
+      message: redactString(serErr.message || "", { maskHomeDir: true, maxLen: 300 }),
+      stack: redactString(serErr.stack || "", { maskHomeDir: true, maxLen: 1024 }),
+    },
+  };
+  if (data !== undefined && data !== null) {
+    const cleanData = sanitizeLogPayload(data, { maskHomeDir: true, maxDepth: 2, maxKeys: 12, maxArrayLen: 8 });
+    if (cleanData !== undefined) record.data = cleanData;
+  }
+  return JSON.stringify(record);
+}
+
+/**
+ * Summarize performance events, slow operations, spawn storms, watcher warnings, and event-loop stalls.
+ */
+export function summarizePerformanceMetrics(timeline) {
+  const list = Array.isArray(timeline) ? timeline : [];
+  let perfEventCount = 0;
+  let eventLoopStalls = 0;
+  let spawnStorms = 0;
+  let watcherWarnings = 0;
+  const slowOps = [];
+
+  for (const e of list) {
+    if (!e || typeof e !== "object") continue;
+    if (e.level === "perf") {
+      perfEventCount += 1;
+      if (e.event === "perf.eventLoopStall") eventLoopStalls += 1;
+      if (Number(e.durationMs) > 0) {
+        slowOps.push({
+          ts: e.ts,
+          mod: e.mod,
+          event: e.event,
+          durationMs: Number(e.durationMs),
+          ...(e.data ? { data: e.data } : {}),
+        });
+      }
+    } else if (e.level === "warn") {
+      if (e.event === "perf.spawnStorm") spawnStorms += 1;
+      else if (e.event === "perf.watcherHigh") watcherWarnings += 1;
+    }
+  }
+
+  slowOps.sort((a, b) => (b.durationMs - a.durationMs) || (b.ts - a.ts));
+  return {
+    perfEventCount,
+    slowOpsCount: slowOps.length,
+    eventLoopStalls,
+    spawnStorms,
+    watcherWarnings,
+    topSlowOps: slowOps.slice(0, 10),
+  };
+}
+
+/**
  * Assemble a self-contained, sanitized diagnostic JSON report suitable for bug reports.
  */
 export function buildDiagnosticReport({
@@ -358,7 +462,9 @@ export function buildDiagnosticReport({
   const timeline = mergeDiagnosticStreams(streams, { maskHomeDir, maxTotalEntries });
   const errors = timeline.filter((e) => e.level === "error");
   const warnCount = timeline.reduce((n, e) => n + (e.level === "warn" ? 1 : 0), 0);
+  const perfCount = timeline.reduce((n, e) => n + (e.level === "perf" ? 1 : 0), 0);
   const modsIncluded = Array.from(new Set(timeline.map((e) => e.mod).filter(Boolean))).sort();
+  const performance = summarizePerformanceMetrics(timeline);
 
   return {
     schemaVersion: DIAGNOSTICS_SCHEMA_VERSION,
@@ -370,8 +476,10 @@ export function buildDiagnosticReport({
       totalEvents: timeline.length,
       errorCount: errors.length,
       warnCount,
+      perfCount,
       modsIncluded,
     },
+    performance,
     errors,
     timeline,
   };
@@ -380,11 +488,12 @@ export function buildDiagnosticReport({
 /**
  * Format deterministic diagnostic report filename: cognivisor-report-YYYYMMDD-HHmmss.json
  */
-export function formatReportFilename(dateInput = new Date()) {
+export function formatReportFilename(dateInput = new Date(), prefix = "cognivisor-report") {
   const d = dateInput instanceof Date && Number.isFinite(dateInput.getTime()) ? dateInput : new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-  return `cognivisor-report-${stamp}.json`;
+  const cleanPrefix = String(prefix || "cognivisor-report").replace(/[^a-zA-Z0-9._-]+/g, "-") || "cognivisor-report";
+  return `${cleanPrefix}-${stamp}.json`;
 }
 
 /**
@@ -401,7 +510,7 @@ export function selectReportsToPrune(
   const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now();
 
   const jsonReports = fileEntries
-    .filter((f) => f && typeof f.name === "string" && f.name.startsWith("cognivisor-report-") && f.name.endsWith(".json"))
+    .filter((f) => f && typeof f.name === "string" && (f.name.startsWith("cognivisor-report-") || f.name.startsWith("cognivisor-crash-")) && f.name.endsWith(".json"))
     .slice()
     .sort((a, b) => {
       const mDiff = (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0);

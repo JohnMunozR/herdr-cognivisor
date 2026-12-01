@@ -468,24 +468,76 @@ export function extractWorktreeAddTargetsFromTranscript(transcript) {
   return matches;
 }
 
+export const MAX_TRANSCRIPT_MATCH_CHARS = 65_536;
+
+/**
+ * Normalize a terminal transcript once for bounded, zero-OOM token matching.
+ * Clamps to the trailing `MAX_TRANSCRIPT_MATCH_CHARS` characters so multi-megabyte
+ * terminal dumps never exhaust QuickJS heap when checking dozens of sibling repos.
+ */
+export function normalizeTranscriptForMatching(transcript, isWindows = false, maxChars = MAX_TRANSCRIPT_MATCH_CHARS) {
+  if (!transcript) return "";
+  let s = String(transcript);
+  if (s.length > maxChars) {
+    s = s.slice(s.length - maxChars);
+  }
+  if (s.includes("\\")) {
+    s = s.replace(/\\/g, "/");
+  }
+  return isWindows ? s.toLowerCase() : s;
+}
+
+function isBoundaryBefore(ch) {
+  return (
+    ch === " " || ch === "\t" || ch === "\n" || ch === "\r" ||
+    ch === "\"" || ch === "'" || ch === "`" || ch === "(" || ch === ":" || ch === "/"
+  );
+}
+
+function isBoundaryAfter(ch, allowSlash = true, allowQuestionDot = false) {
+  if (
+    ch === " " || ch === "\t" || ch === "\n" || ch === "\r" ||
+    ch === "\"" || ch === "'" || ch === "`" || ch === ")" || ch === "," || ch === ":"
+  ) {
+    return true;
+  }
+  if (allowSlash && ch === "/") return true;
+  if (allowQuestionDot && (ch === "?" || ch === ".")) return true;
+  return false;
+}
+
+export function includesBoundedToken(haystack, needle, { allowSlashAfter = true, allowQuestionDotAfter = false } = {}) {
+  if (!haystack || !needle) return false;
+  const nLen = needle.length;
+  const hLen = haystack.length;
+  let pos = haystack.indexOf(needle, 0);
+  while (pos !== -1) {
+    const okBefore = pos === 0 || isBoundaryBefore(haystack[pos - 1]);
+    const end = pos + nLen;
+    const okAfter = end === hLen || isBoundaryAfter(haystack[end], allowSlashAfter, allowQuestionDotAfter);
+    if (okBefore && okAfter) return true;
+    pos = haystack.indexOf(needle, pos + 1);
+  }
+  return false;
+}
+
 /**
  * Return true when a service (`root`, `relPath`, or `name`) is mentioned in a terminal transcript.
+ * Uses bounded string matching (zero per-repo RegExp compilation) to prevent QuickJS OOM.
  */
-export function serviceMentionedInTranscript(service, transcript, isWindows = false) {
+export function serviceMentionedInTranscript(service, transcript, isWindows = false, preNormalized = false) {
   if (!service || !transcript) return false;
-  const rawTr = String(transcript).replace(/\\/g, "/");
-  const tr = isWindows ? rawTr.toLowerCase() : rawTr;
+  const tr = preNormalized ? String(transcript) : normalizeTranscriptForMatching(transcript, isWindows);
+  if (!tr) return false;
   const cmpRoot = normCmpStr(service.root, isWindows);
   if (cmpRoot && tr.includes(cmpRoot)) return true;
-  const cmpRel = isWindows ? String(service.relPath || "").toLowerCase() : String(service.relPath || "");
-  if (cmpRel && cmpRel.length >= 2) {
-    const relRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(cmpRel)}(?:[\\/\\s"'\`),:]|$)`);
-    if (relRe.test(tr)) return true;
+  const cmpRel = isWindows ? String(service.relPath || "").trim().toLowerCase() : String(service.relPath || "").trim();
+  if (cmpRel && cmpRel.length >= 2 && includesBoundedToken(tr, cmpRel, { allowSlashAfter: true })) {
+    return true;
   }
-  const cmpName = isWindows ? String(service.name || "").toLowerCase() : String(service.name || "");
-  if (cmpName && cmpName.length >= 3) {
-    const nameRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(cmpName)}(?:[\\/\\s"'\`),:]|$)`);
-    if (nameRe.test(tr)) return true;
+  const cmpName = isWindows ? String(service.name || "").trim().toLowerCase() : String(service.name || "").trim();
+  if (cmpName && cmpName.length >= 3 && includesBoundedToken(tr, cmpName, { allowSlashAfter: true })) {
+    return true;
   }
   return false;
 }
@@ -887,6 +939,7 @@ export function selectRelevantDeferredRepos(
 ) {
   const list = Array.isArray(deferredCandidates) ? deferredCandidates : [];
   if (list.length === 0) return [];
+  const normTranscript = transcript ? normalizeTranscriptForMatching(transcript, isWindows) : "";
   const selected = [];
   for (const service of list) {
     if (!service?.root) continue;
@@ -896,8 +949,7 @@ export function selectRelevantDeferredRepos(
       : "";
     const branch = String(probedBranch || service.branch || "").trim();
     const matchesBranch = isMatchingFeatureBranch(branch, activeFeatureBranches);
-    const matchesTranscript = serviceMentionedInTranscript(service, transcript, isWindows);
-    if (matchesBranch || matchesTranscript) {
+    if (matchesBranch || (normTranscript && serviceMentionedInTranscript(service, normTranscript, isWindows, true))) {
       selected.push(branch && !service.branch ? { ...service, branch } : service);
     }
   }

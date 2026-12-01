@@ -11,6 +11,11 @@ import {
   DEFAULT_MAX_RING_ENTRIES,
   DEFAULT_MAX_REPORT_FILES,
   DEFAULT_REPORT_MAX_AGE_MS,
+  DEFAULT_MAX_CRASH_LOG_BYTES,
+  DEFAULT_SPAWN_STORM_WINDOW_MS,
+  DEFAULT_SPAWN_STORM_THRESHOLD,
+  DEFAULT_WATCHER_HIGH_THRESHOLD,
+  DEFAULT_EVENT_LOOP_STALL_MS,
   createRingBuffer,
   normalizeLogEntry,
   serializeError,
@@ -19,10 +24,16 @@ import {
   buildDiagnosticReport,
   formatReportFilename,
   selectReportsToPrune,
+  isProbableOomError,
+  formatCrashRecord,
 } from "./diagnostics-logic.js";
 
 const DEFAULT_FLUSH_DEBOUNCE_MS = 2000;
 const RENDER_ERROR_DEDUPE_MS = 1500;
+const AUTO_CRASH_EXPORT_THROTTLE_MS = 60_000;
+const SPAWN_STORM_WARN_THROTTLE_MS = 15_000;
+const WATCHER_HIGH_WARN_THROTTLE_MS = 30_000;
+const OOM_CORRELATION_WINDOW_MS = 30_000;
 const COGNIVISOR_VERSION = "1.0.0";
 
 function safeAppHome(getAppHomeFn) {
@@ -156,8 +167,19 @@ export function createModLogger(modName, opts = {}) {
   let flushing = false;
   let disposed = false;
   let flushTimer = null;
+  let loopMonitorTimer = null;
   let lastRenderErrKey = "";
   let lastRenderErrTs = 0;
+  let lastOomAt = 0;
+  let lastAutoCrashExportAt = 0;
+  let recentRenderCrashTimes = [];
+  let activeWatchers = 0;
+  let lastWatcherWarnAt = 0;
+  let totalSpawns = 0;
+  let recentSpawnTimes = [];
+  const spawnsByCmd = {};
+  let lastSpawnStormWarnAt = 0;
+  let stallCount = 0;
 
   function getLogsDir() {
     const home = safeAppHome(getAppHomeFn);
@@ -168,6 +190,102 @@ export function createModLogger(modName, opts = {}) {
   function getModLogPath() {
     const dir = getLogsDir();
     return dir ? join(dir, `mod-${mod}.json`) : "";
+  }
+
+  function getCrashLogPath() {
+    const dir = getLogsDir();
+    return dir ? join(dir, "crashes.jsonl") : "";
+  }
+
+  function pruneRecentSpawns(now = Date.now()) {
+    const cutoff = now - DEFAULT_SPAWN_STORM_WINDOW_MS;
+    if (recentSpawnTimes.length > 0 && recentSpawnTimes[0] < cutoff) {
+      let i = 0;
+      while (i < recentSpawnTimes.length && recentSpawnTimes[i] < cutoff) i += 1;
+      recentSpawnTimes = recentSpawnTimes.slice(i);
+    }
+    return recentSpawnTimes.length;
+  }
+
+  function getPerfStats() {
+    return {
+      activeWatchers,
+      totalSpawns,
+      recentSpawns10s: pruneRecentSpawns(Date.now()),
+      spawnsByCmd: { ...spawnsByCmd },
+      stallCount,
+    };
+  }
+
+  async function appendCrashRecord(event, err, data, probableOom = false) {
+    if (disposed) return false;
+    const crashPath = getCrashLogPath();
+    const logsDir = getLogsDir();
+    if (!crashPath || !logsDir) return false;
+    try {
+      const mk = typeof fsDeps?.mkdir === "function" ? fsDeps.mkdir : fsPromises.mkdir;
+      const st = typeof fsDeps?.stat === "function" ? fsDeps.stat : fsPromises.stat;
+      const rn = typeof fsDeps?.rename === "function" ? fsDeps.rename : fsPromises.rename;
+      const af = typeof fsDeps?.appendFile === "function" ? fsDeps.appendFile : fsPromises.appendFile;
+      const wr = typeof fsDeps?.writeFile === "function" ? fsDeps.writeFile : fsPromises.writeFile;
+      await mk(logsDir, { recursive: true });
+      if (typeof st === "function" && typeof rn === "function") {
+        try {
+          const info = await st(crashPath);
+          if (Number(info?.size) > DEFAULT_MAX_CRASH_LOG_BYTES) {
+            await rn(crashPath, `${crashPath}.1`).catch(() => {});
+          }
+        } catch {
+          // file may not exist yet
+        }
+      }
+      const line = formatCrashRecord({
+        ts: Date.now(),
+        mod,
+        event,
+        phase: data && typeof data === "object" && typeof data.phase === "string" ? data.phase : "",
+        workspaceRoot: data && typeof data === "object" && typeof data.workspaceRoot === "string" ? data.workspaceRoot : "",
+        activeWatchers,
+        recentSpawns10s: pruneRecentSpawns(Date.now()),
+        probableOom,
+        error: err,
+        data,
+      }) + "\n";
+      if (typeof af === "function") {
+        await af(crashPath, line, "utf8");
+      } else if (typeof wr === "function") {
+        await wr(crashPath, line, "utf8");
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function maybeAutoExportCrash(event, probableOom, cx = null) {
+    if (disposed) return;
+    const now = Date.now();
+    if ((now - lastAutoCrashExportAt) < AUTO_CRASH_EXPORT_THROTTLE_MS) return;
+    const isFatalEvent = probableOom || event === "review.refreshTimeout" || event === "uncaught.async";
+    let repeatedRenderCrash = false;
+    if (event === "render.failed") {
+      recentRenderCrashTimes.push(now);
+      const cutoff = now - 30_000;
+      recentRenderCrashTimes = recentRenderCrashTimes.filter((t) => t >= cutoff);
+      repeatedRenderCrash = recentRenderCrashTimes.length >= 3;
+    }
+    if (!isFatalEvent && !repeatedRenderCrash) return;
+    lastAutoCrashExportAt = now;
+    const run = () => {
+      exportReport({
+        trigger: "auto-crash",
+        silent: true,
+        filenamePrefix: "cognivisor-crash",
+        extraState: { perf: getPerfStats(), crashEvent: event, probableOom },
+      }).catch(() => {});
+    };
+    if (cx?.timer?.after) cx.timer.after(50, run);
+    else run();
   }
 
   function cancelFlushTimer() {
@@ -300,6 +418,14 @@ export function createModLogger(modName, opts = {}) {
     const isErr = level === "error";
     scheduleFlush(isErr, cx);
     if (isErr) {
+      const now = Date.now();
+      const recentOom = lastOomAt > 0 && (now - lastOomAt) <= OOM_CORRELATION_WINDOW_MS;
+      const probableOom = isProbableOomError(entry.error, recentOom);
+      if (probableOom && entry.error?.name === "InternalError") {
+        lastOomAt = now;
+      }
+      appendCrashRecord(event, entry.error || err, data, probableOom).catch(() => {});
+      maybeAutoExportCrash(event, probableOom, cx);
       const summary = entry.error ? `${entry.error.name}: ${entry.error.message}` : event;
       if (deferBadge && cx?.timer?.after) {
         cx.timer.after(0, () => publishErrorBadge(event, summary));
@@ -379,13 +505,15 @@ export function createModLogger(modName, opts = {}) {
     }
   }
 
-  async function exportReport({ trigger = "manual", extraState = null } = {}) {
+  async function exportReport({ trigger = "manual", extraState = null, silent = false, filenamePrefix = "cognivisor-report" } = {}) {
     await flushNow();
     const logsDir = getLogsDir();
     if (!logsDir) {
-      try {
-        notifyFn({ title: "Diagnostic export unavailable", body: "Herdr appHome directory is not available.", level: "warning" });
-      } catch {}
+      if (!silent) {
+        try {
+          notifyFn({ title: "Diagnostic export unavailable", body: "Herdr appHome directory is not available.", level: "warning" });
+        } catch {}
+      }
       return null;
     }
     const diagDir = join(logsDir, "diagnostics");
@@ -394,9 +522,11 @@ export function createModLogger(modName, opts = {}) {
 
     const streams = await readAllModStreams();
     const baseSnap = buildDefaultStateSnapshot(sharedFn, spacesFn);
-    const mergedState = extraState
-      ? { ...baseSnap.stateSnapshot, modState: sanitizeLogPayload(extraState) }
-      : baseSnap.stateSnapshot;
+    const mergedState = {
+      ...baseSnap.stateSnapshot,
+      perf: getPerfStats(),
+      ...(extraState ? { modState: sanitizeLogPayload(extraState) } : {}),
+    };
 
     const report = buildDiagnosticReport({
       trigger,
@@ -406,39 +536,43 @@ export function createModLogger(modName, opts = {}) {
       maskHomeDir: true,
     });
 
-    const filename = formatReportFilename(new Date());
+    const filename = formatReportFilename(new Date(), filenamePrefix);
     const reportPath = join(diagDir, filename);
     try {
       await mk(diagDir, { recursive: true });
       await wr(reportPath, JSON.stringify(report, null, 2), "utf8");
       await pruneOldDiagnostics(diagDir);
     } catch (err) {
-      try {
-        notifyFn({ title: "Failed to export diagnostics", body: String(err?.message || err || "Write error"), level: "error" });
-      } catch {}
+      if (!silent) {
+        try {
+          notifyFn({ title: "Failed to export diagnostics", body: String(err?.message || err || "Write error"), level: "error" });
+        } catch {}
+      }
       return null;
     }
 
-    try {
-      const prev = readPlainObj(sharedFn("cognivisor.diagnostics"));
-      setSharedFn("cognivisor.diagnostics", {
-        ...prev,
-        errorCount: 0,
-        lastExportPath: reportPath,
-        lastExportAt: Date.now(),
-        ts: Date.now(),
-      });
-    } catch {
-      // non-fatal
-    }
+    if (!silent) {
+      try {
+        const prev = readPlainObj(sharedFn("cognivisor.diagnostics"));
+        setSharedFn("cognivisor.diagnostics", {
+          ...prev,
+          errorCount: 0,
+          lastExportPath: reportPath,
+          lastExportAt: Date.now(),
+          ts: Date.now(),
+        });
+      } catch {
+        // non-fatal
+      }
 
-    try {
-      notifyFn({
-        title: "Diagnostic report exported",
-        body: reportPath,
-        level: "success",
-      });
-    } catch {}
+      try {
+        notifyFn({
+          title: "Diagnostic report exported",
+          body: reportPath,
+          level: "success",
+        });
+      } catch {}
+    }
     return { reportPath, report };
   }
 
@@ -462,6 +596,62 @@ export function createModLogger(modName, opts = {}) {
     perf(event, durationMs, data, cx = null) {
       return record("perf", event, data, undefined, durationMs, cx, false);
     },
+    perfIfSlow(event, durationMs, thresholdMs, data, cx = null) {
+      const ms = Number(durationMs);
+      if (!Number.isFinite(ms) || ms < Number(thresholdMs || 0)) return null;
+      return record("perf", event, data, undefined, ms, cx, false);
+    },
+    trackSpawn(cmd, cx = null) {
+      const name = String(cmd || "unknown").split(/[\\/]/).pop() || "unknown";
+      totalSpawns += 1;
+      spawnsByCmd[name] = (spawnsByCmd[name] || 0) + 1;
+      const now = Date.now();
+      recentSpawnTimes.push(now);
+      const count = pruneRecentSpawns(now);
+      if (count >= DEFAULT_SPAWN_STORM_THRESHOLD && (now - lastSpawnStormWarnAt) >= SPAWN_STORM_WARN_THROTTLE_MS) {
+        lastSpawnStormWarnAt = now;
+        record("warn", "perf.spawnStorm", { windowMs: DEFAULT_SPAWN_STORM_WINDOW_MS, count, byCmd: { ...spawnsByCmd } }, undefined, undefined, cx, false);
+      }
+      return count;
+    },
+    trackWatchers(count, cx = null) {
+      const n = Math.max(0, Math.trunc(Number(count) || 0));
+      activeWatchers = n;
+      const now = Date.now();
+      if (n > DEFAULT_WATCHER_HIGH_THRESHOLD && (now - lastWatcherWarnAt) >= WATCHER_HIGH_WARN_THROTTLE_MS) {
+        lastWatcherWarnAt = now;
+        record("warn", "perf.watcherHigh", { activeWatchers: n }, undefined, undefined, cx, false);
+      }
+      return n;
+    },
+    startEventLoopMonitor(cx, { intervalMs = 5000, stallThresholdMs = DEFAULT_EVENT_LOOP_STALL_MS, getPhase = null } = {}) {
+      if (disposed || !cx?.timer?.every) return null;
+      if (loopMonitorTimer) {
+        try { loopMonitorTimer.cancel?.(); } catch {}
+        loopMonitorTimer = null;
+      }
+      let lastTick = Date.now();
+      loopMonitorTimer = cx.timer.every(intervalMs, (tickCx) => {
+        const now = Date.now();
+        const lagMs = now - lastTick - intervalMs;
+        lastTick = now;
+        if (lagMs >= stallThresholdMs) {
+          stallCount += 1;
+          const phase = typeof getPhase === "function" ? String(getPhase() || "") : "";
+          record("perf", "perf.eventLoopStall", phase ? { phase, intervalMs } : { intervalMs }, undefined, lagMs, tickCx, false);
+        }
+      });
+      return loopMonitorTimer;
+    },
+    guardAsync(label, fn, cx = null) {
+      return Promise.resolve()
+        .then(() => fn())
+        .catch((err) => {
+          record("error", label || "uncaught.async", { label }, err, undefined, cx, false);
+          return null;
+        });
+    },
+    getPerfStats,
     recordRenderError(err, data, cx = null) {
       const ser = serializeError(err);
       const dedupeKey = `${ser.type}:${ser.name}:${ser.message}`;
@@ -482,6 +672,10 @@ export function createModLogger(modName, opts = {}) {
     dispose() {
       disposed = true;
       cancelFlushTimer();
+      if (loopMonitorTimer) {
+        try { loopMonitorTimer.cancel?.(); } catch {}
+        loopMonitorTimer = null;
+      }
     },
   };
 }

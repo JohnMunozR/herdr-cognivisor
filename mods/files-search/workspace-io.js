@@ -716,12 +716,12 @@ export function safeReadFlows() {
 
 async function fsScanRepos(targetRoot, depth2 = true) {
   if (!targetRoot) return [];
+  if (await safeExists(join(targetRoot, ".git"))) {
+    return [targetRoot];
+  }
   const level1 = await safeReaddir(targetRoot, { withFileTypes: true });
   if (!level1 || !isSupportedDirentList(level1)) return null;
   const found = [];
-  if (await safeExists(join(targetRoot, ".git"))) {
-    found.push(targetRoot);
-  }
   const level1Dirs = [];
   for (const e1 of level1) {
     if (!direntIsDir(e1) || !e1.name || DISCOVER_SKIP_DIRS.has(e1.name) || REPO_SCAN_SKIP_EXTRA.has(e1.name)) continue;
@@ -778,9 +778,8 @@ export async function discoverRepos(workspaceRoot, on, isWindows = false, extraC
 
     const windowsDiscover = async () => {
       const escaped = targetRoot.replace(/['‘’‚‛]/g, "$&$&");
-      const depthFlag = depth2 ? "-Depth 2" : "-Depth 1";
-      const cmd = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) $dirs = [System.Collections.Generic.List[string]]::new(); if (Test-Path -LiteralPath (Join-Path $p '.git')) { $dirs.Add($p) }; Get-ChildItem -LiteralPath $p -Directory ${depthFlag} -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin @('.git','node_modules','target','dist','build','vendor','.venv') } | ForEach-Object { if (Test-Path -LiteralPath (Join-Path $_.FullName '.git')) { $dirs.Add($_.FullName) } }; $dirs } '${escaped}'`;
-      const r = await exec("powershell", ["-NoProfile", "-Command", cmd], { on }).catch(() => null);
+      const cmd = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) if (Test-Path -LiteralPath (Join-Path $p '.git')) { Write-Output $p; return }; $skip = @('.git','node_modules','target','dist','build','vendor','.venv','__pycache__','.next','.nuxt','.idea','.vscode','.gradle','.cache','out','bin','obj','coverage','tmp','temp'); $dirs = [System.Collections.Generic.List[string]]::new(); foreach ($d1 in (Get-ChildItem -LiteralPath $p -Directory -Force -ErrorAction SilentlyContinue)) { if ($skip -contains $d1.Name) { continue }; if (Test-Path -LiteralPath (Join-Path $d1.FullName '.git')) { $dirs.Add($d1.FullName); continue }; ${depth2 ? "foreach ($d2 in (Get-ChildItem -LiteralPath $d1.FullName -Directory -Force -ErrorAction SilentlyContinue)) { if ($skip -contains $d2.Name) { continue }; if (Test-Path -LiteralPath (Join-Path $d2.FullName '.git')) { $dirs.Add($d2.FullName) } }" : ""} }; $dirs } '${escaped}'`;
+      const r = await exec("powershell", ["-NoProfile", "-Command", cmd], { on, timeout: 10000 }).catch(() => null);
       if (r?.code === 0 && r.stdout) {
         return r.stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       }

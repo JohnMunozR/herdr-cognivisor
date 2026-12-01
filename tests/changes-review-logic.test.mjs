@@ -3062,6 +3062,30 @@ describe("changes-review review-logic", () => {
     }
   });
 
+  test("regression: fsScanRepos short-circuits on .git and watchFolder handles are cancelled across changes-review, git-history, and files-search", () => {
+    const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+    for (const rel of [
+      "mods/changes-review/main.js",
+      "mods/git-history/main.js",
+      "mods/files-search/workspace-io.js",
+    ]) {
+      const src = readFileSync(join(repoRoot, rel), "utf8");
+      const fnMatch = src.match(/async function fsScanRepos\([\s\S]*?return found;\n\}/);
+      assert.ok(fnMatch, `fsScanRepos must exist in ${rel}`);
+      assert.equal(
+        fnMatch[0].includes('if (await safeExists(join(targetRoot, ".git"))) {\n    return [targetRoot];\n  }'),
+        true,
+        `${rel} fsScanRepos must short-circuit immediately when targetRoot/.git exists`,
+      );
+    }
+
+    for (const rel of ["mods/changes-review/main.js", "mods/git-history/main.js"]) {
+      const src = readFileSync(join(repoRoot, rel), "utf8");
+      assert.equal(src.includes("handle?.cancel?.()"), true, `${rel} must cancel watchFolder handles on cleanup`);
+      assert.equal(src.includes("trackWatchers"), true, `${rel} must report active watcher counts to diagnostics`);
+    }
+  });
+
   test("regression: cognivisor-tabs guards all shared() reads inside render and panel sync against NullException", () => {
     const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
     const tabsSrc = readFileSync(join(repoRoot, "mods/cognivisor-tabs/main.js"), "utf8");
