@@ -48,12 +48,15 @@ import {
   DEFAULT_GIT_EXEC_TIMEOUT_MS,
   DEFAULT_HC_READ_TIMEOUT_MS,
   DEFAULT_REFRESH_WATCHDOG_MS,
+  WINDOWS_REFRESH_WATCHDOG_MS,
   MAX_SIBLING_HEAD_PROBES,
   readLocalGitHeadBranch,
   runWithConcurrency,
   selectSnapshotCandidateRepos,
   selectRelevantDeferredRepos,
   raceWithTimeout,
+  wrapBoundedExec,
+  computeRefreshTimeoutBackoffMs,
   formatRefreshTimeoutError,
   mergeBusCandidateServices,
   collectServiceSessionSnapshot,
@@ -670,8 +673,8 @@ function repoMatchesTranscript(service, files, transcript) {
   return false;
 }
 
-async function loadServiceSessionSnapshot(service, on, opts = {}) {
-  return collectServiceSessionSnapshot(service, on, opts, { exec, fsPromises });
+async function loadServiceSessionSnapshot(service, on, opts = {}, execFn = exec) {
+  return collectServiceSessionSnapshot(service, on, opts, { exec: execFn, fsPromises });
 }
 
 function readFlows() {
@@ -847,8 +850,10 @@ export default class ChangesReview extends View {
     this.watchDebounceTask = null;
     this.candidateCache = null;
     this.baseRefCache = new Map();
+    this.cleanSnapshotCache = new Map();
     this.activeRefreshCount = 0;
     this.lastTimeoutAt = 0;
+    this.consecutiveTimeouts = 0;
     this.lastTranscriptScan = { ts: 0, sig: "", text: "" };
     this.lastConsumedBusTs = 0;
     this.lastConsumedBusSig = "";
@@ -1722,6 +1727,7 @@ export default class ChangesReview extends View {
         this.busy = false;
         this.candidateCache = null;
         this.baseRefCache.clear();
+        this.cleanSnapshotCache.clear();
         this.refresh(cx, { force: true });
         cx.notify();
       }
@@ -1878,7 +1884,9 @@ export default class ChangesReview extends View {
       this.stopAllWatchers();
       this.candidateCache = null;
       this.baseRefCache.clear();
+      this.cleanSnapshotCache.clear();
       this.lastTimeoutAt = 0;
+      this.consecutiveTimeouts = 0;
       this.lastTranscriptScan = { ts: 0, sig: "", text: "" };
       this.lastConsumedBusTs = 0;
       this.lastConsumedBusSig = "";
@@ -1917,21 +1925,27 @@ export default class ChangesReview extends View {
     }
 
     // Prevent zombie refresh pile-up on automatic triggers while a prior timed-out refresh is
-    // still unwinding, or immediately after a watchdog timeout. Explicit `force` (Retry/reload)
+    // still unwinding, or during exponential post-timeout backoff. Explicit `force` (Retry/reload)
     // and workspace/tab context switches always run immediately.
     if (!force && !contextChanged) {
       if (this.activeRefreshCount > 0) {
         if (opts?.fromWatch) this.pendingRefresh = true;
         return;
       }
-      if (this.lastTimeoutAt > 0 && (Date.now() - this.lastTimeoutAt) < 10_000) {
+      const backoffMs = computeRefreshTimeoutBackoffMs(this.consecutiveTimeouts || (this.lastTimeoutAt > 0 ? 1 : 0));
+      if (this.lastTimeoutAt > 0 && backoffMs > 0 && (Date.now() - this.lastTimeoutAt) < backoffMs) {
         return;
       }
     }
+    const recoveringFromTimeout = Boolean(force && (this.lastTimeoutAt > 0 || this.consecutiveTimeouts > 0));
     if (force) {
       this.lastTimeoutAt = 0;
+      this.consecutiveTimeouts = 0;
       this.candidateCache = null;
-      this.baseRefCache.clear();
+      if (!recoveringFromTimeout) {
+        this.baseRefCache.clear();
+        this.cleanSnapshotCache.clear();
+      }
     }
 
     const busFresh = Boolean(
@@ -1959,25 +1973,29 @@ export default class ChangesReview extends View {
 
     this.loading = true;
     const gen = ++this.refreshGen;
+    const refreshStartedAt = Date.now();
+    const watchdogMs = this.isWindows ? WINDOWS_REFRESH_WATCHDOG_MS : DEFAULT_REFRESH_WATCHDOG_MS;
     this.refreshPhase = "discover";
     if (this.refreshWatchdogTask) {
       try { this.refreshWatchdogTask.cancel(); } catch {}
       this.refreshWatchdogTask = null;
     }
     if (cx?.timer) {
-      this.refreshWatchdogTask = cx.timer.after(DEFAULT_REFRESH_WATCHDOG_MS, (wdCx) => {
+      this.refreshWatchdogTask = cx.timer.after(watchdogMs, (wdCx) => {
         this.refreshWatchdogTask = null;
         if (this._viewerClosed || gen !== this.refreshGen || !this.loading) return;
         const stalledPhase = this.refreshPhase || "refresh";
         this.refreshGen += 1;
         this.loading = false;
         this.lastTimeoutAt = Date.now();
-        const msg = formatRefreshTimeoutError(stalledPhase, DEFAULT_REFRESH_WATCHDOG_MS);
+        this.consecutiveTimeouts = (Number(this.consecutiveTimeouts) || 0) + 1;
+        const msg = formatRefreshTimeoutError(stalledPhase, watchdogMs);
         this.error = msg;
         this.logger?.error("review.refreshTimeout", new Error(msg), {
           phase: stalledPhase,
           workspaceRoot,
-          elapsedMs: DEFAULT_REFRESH_WATCHDOG_MS,
+          elapsedMs: watchdogMs,
+          consecutiveTimeouts: this.consecutiveTimeouts,
         }, wdCx);
         try { wdCx?.notify(); } catch {}
       });
@@ -2065,11 +2083,16 @@ export default class ChangesReview extends View {
           : null;
         if (isStale()) return;
 
-        // Two-phase targeted snapshotting:
-        // Phase 1 snapshots ONLY active primary targets (workspaceRoot repo, active tab panes,
-        // previously touched sessionRepos, or small container workspaces). Untouched sibling
-        // repos in a shared parent directory NEVER spawn `git` unless matched in Phase 2.
-        const { primary: primaryTargets, deferred: deferredCandidates } = selectSnapshotCandidateRepos(
+        // Two-phase targeted snapshotting with wave budgets:
+        // Phase 1a (`corePrimary`) snapshots active workspaceRoot + active tab paneCwds first.
+        // Phase 1b (`secondaryPrimary`) snapshots restored sessionRepos (dirty/ahead first) and
+        // small container repos within the remaining time budget so bloated sessionRepos never
+        // starve the active workspace or trigger an all-or-nothing watchdog wipe.
+        const {
+          corePrimary,
+          secondaryPrimary,
+          deferred: deferredCandidates,
+        } = selectSnapshotCandidateRepos(
           candidateServices,
           {
             workspaceRoot,
@@ -2080,27 +2103,60 @@ export default class ChangesReview extends View {
         );
 
         const SNAPSHOT_CONCURRENCY = 4;
+        const boundedExec = wrapBoundedExec(exec, {
+          timeoutMs: DEFAULT_GIT_EXEC_TIMEOUT_MS,
+          timer: cx?.timer || null,
+        });
         const snapshotService = (service) => {
           const baselineRepo = findBaselineRepoEntry(preloadedBaseline?.baseline?.repos, service?.root, isWindows);
           return loadServiceSessionSnapshot(service, on, {
             baselineRepo,
             isStale,
             baseRefCache: this.baseRefCache,
-            bypassBaseRefCache: force,
-          });
+            bypassBaseRefCache: force && !recoveringFromTimeout,
+            cleanSnapshotCache: this.cleanSnapshotCache,
+            bypassCleanSnapshotCache: force && !recoveringFromTimeout,
+          }, boundedExec);
         };
 
         this.refreshPhase = "snapshots";
-        const primaryResults = primaryTargets.length > 0
-          ? await runWithConcurrency(primaryTargets, SNAPSHOT_CONCURRENCY, snapshotService, isStale)
+        const coreResults = corePrimary.length > 0
+          ? await runWithConcurrency(corePrimary, SNAPSHOT_CONCURRENCY, snapshotService, isStale)
           : [];
         if (isStale()) return;
+
+        let secondaryResults = [];
+        const budgetDeferredSecondary = [];
+        if (secondaryPrimary.length > 0) {
+          const remainingForSecondaryMs = Math.max(3_000, watchdogMs - (Date.now() - refreshStartedAt) - 4_500);
+          const rawSecondary = await runWithConcurrency(
+            secondaryPrimary,
+            SNAPSHOT_CONCURRENCY,
+            snapshotService,
+            isStale,
+            { budgetMs: remainingForSecondaryMs, minCompleted: 1 },
+          );
+          if (isStale()) return;
+          for (let i = 0; i < secondaryPrimary.length; i += 1) {
+            if (rawSecondary[i]) {
+              secondaryResults.push(rawSecondary[i]);
+            } else {
+              budgetDeferredSecondary.push(secondaryPrimary[i]);
+            }
+          }
+        }
+        const primaryResults = [...coreResults, ...secondaryResults];
+        const snapshottedPrimary = [
+          ...corePrimary,
+          ...secondaryPrimary.filter((_, idx) => Boolean(secondaryResults.find((r) => r?.service === secondaryPrimary[idx]))),
+        ];
 
         // Phase 2: filter deferred sibling repositories using zero-git signals (agent transcript
         // mentions + direct `.git/HEAD` branch reads when on a non-base feature branch).
         let relevantDeferred = [];
         let deferredResults = [];
-        if (deferredCandidates.length > 0) {
+        const remainingForDeferredMs = watchdogMs - (Date.now() - refreshStartedAt) - 4_000;
+        if (deferredCandidates.length > 0 && budgetDeferredSecondary.length === 0 && remainingForDeferredMs > 2_500) {
           const primaryActiveBranches = collectActiveFeatureBranches(primaryResults, {
             workspaceRoot,
             paneCwds: tabPaneCwds,
@@ -2137,12 +2193,20 @@ export default class ChangesReview extends View {
           });
           if (relevantDeferred.length > 0) {
             this.refreshPhase = "snapshots-siblings";
-            deferredResults = await runWithConcurrency(relevantDeferred, SNAPSHOT_CONCURRENCY, snapshotService, isStale);
+            const siblingBudgetMs = Math.max(2_500, watchdogMs - (Date.now() - refreshStartedAt) - 3_500);
+            const rawDeferred = await runWithConcurrency(
+              relevantDeferred,
+              SNAPSHOT_CONCURRENCY,
+              snapshotService,
+              isStale,
+              { budgetMs: siblingBudgetMs, minCompleted: 1 },
+            );
             if (isStale()) return;
+            deferredResults = rawDeferred.filter(Boolean);
           }
         }
 
-        const snapshottedServices = [...primaryTargets, ...relevantDeferred];
+        const snapshottedServices = [...snapshottedPrimary, ...deferredResults.map((r) => r.service).filter(Boolean)];
         const serviceResults = [...primaryResults, ...deferredResults].filter((r) => Boolean(r && !r.stale));
 
         const erroredServiceIds = new Set();
@@ -2326,7 +2390,14 @@ export default class ChangesReview extends View {
             .filter((r) => r.touched)
             .sort((a, b) => String(a.service?.name || "").localeCompare(String(b.service?.name || "")));
 
-          const sessionRepos = touchedResults.map((r) => normPathStr(r.service?.root)).filter(Boolean);
+          const nextSessionRepoSet = new Set(
+            touchedResults.map((r) => normPathStr(r.service?.root)).filter(Boolean),
+          );
+          for (const deferredSvc of budgetDeferredSecondary) {
+            const normDeferred = normPathStr(deferredSvc?.root);
+            if (normDeferred) nextSessionRepoSet.add(normDeferred);
+          }
+          const sessionRepos = Array.from(nextSessionRepoSet);
           const appHomeDir = getSafeAppHome();
           let diskMtime = 0;
           if (baselineDirtyChanged) {
@@ -2478,6 +2549,10 @@ export default class ChangesReview extends View {
           : null;
         if (!this.error) {
           this.lastTimeoutAt = 0;
+          this.consecutiveTimeouts = 0;
+          if (budgetDeferredSecondary.length > 0) {
+            this.panelNote = `Loaded ${snapshottedPrimary.length} of ${corePrimary.length + secondaryPrimary.length} session repos (${budgetDeferredSecondary.length} deferred by git budget). Click Reload to inspect remaining.`;
+          }
         }
         const primarySnap = serviceResults.find((r) => normCmpStr(r.service?.root, isWindows) === cmpWs) || null;
         const refreshSummarySig = `${candidateServices.length}|${snapshottedServices.length}|${touchedResults.length}|${this.files.length}|${this.hiddenPreExistingCount}|${erroredServiceIds.size}|${Boolean(sessionTabId)}|${primarySnap?.baseRef || ""}|${primarySnap?.baseSource || ""}`;

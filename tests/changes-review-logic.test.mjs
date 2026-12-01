@@ -56,6 +56,7 @@ import {
   DEFAULT_GIT_EXEC_TIMEOUT_MS,
   DEFAULT_HC_READ_TIMEOUT_MS,
   DEFAULT_REFRESH_WATCHDOG_MS,
+  WINDOWS_REFRESH_WATCHDOG_MS,
   SMALL_WORKSPACE_REPO_CAP,
   MAX_SIBLING_HEAD_PROBES,
   parseGitHeadBranch,
@@ -66,6 +67,8 @@ import {
   selectSnapshotCandidateRepos,
   selectRelevantDeferredRepos,
   raceWithTimeout,
+  wrapBoundedExec,
+  computeRefreshTimeoutBackoffMs,
   formatRefreshTimeoutError,
   mergeBusCandidateServices,
   countUntrackedFileLines,
@@ -2394,6 +2397,114 @@ describe("changes-review review-logic", () => {
     assert.equal(poolOut[0], 20);
     assert.equal(poolOut[1], 40);
     assert.ok(started < 6, "runWithConcurrency must stop launching remaining items once stale");
+  });
+
+  test("regression: snapshot timeout resilience (clean base fast-path, cleanSnapshotCache, wrapBoundedExec, wave budgets, backoff)", async () => {
+    // 1. Windows watchdog exceeds POSIX watchdog and git exec timeout
+    assert.ok(WINDOWS_REFRESH_WATCHDOG_MS > DEFAULT_REFRESH_WATCHDOG_MS);
+    assert.ok(DEFAULT_REFRESH_WATCHDOG_MS > DEFAULT_GIT_EXEC_TIMEOUT_MS);
+
+    // 2. Exponential timeout backoff prevents 30s retry/log storms
+    assert.equal(computeRefreshTimeoutBackoffMs(0), 0);
+    assert.equal(computeRefreshTimeoutBackoffMs(1), 15_000);
+    assert.equal(computeRefreshTimeoutBackoffMs(2), 30_000);
+    assert.equal(computeRefreshTimeoutBackoffMs(3), 60_000);
+    assert.equal(computeRefreshTimeoutBackoffMs(4), 120_000);
+    assert.equal(computeRefreshTimeoutBackoffMs(9), 120_000);
+
+    // 3. wrapBoundedExec settles hung subprocesses cleanly with code 124
+    const hungExec = () => new Promise(() => {});
+    const boundedHung = wrapBoundedExec(hungExec, { timeoutMs: 25 });
+    const timedOutRes = await boundedHung("git", [...READ_GIT_FLAGS, "status"], { cwd: "/repo" });
+    assert.equal(timedOutRes.code, 124);
+    assert.equal(timedOutRes.timedOut, true);
+    assert.match(timedOutRes.stderr, /timed out/i);
+
+    // 4. Synced clean base-branch fast-path skips resolveRepoBaseRefWithExec and git diff completely
+    const HEAD = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const baseFastCmds = [];
+    const baseFastExec = async (_cmd, args) => {
+      const sub = args.find((a) => !a.startsWith("-") && a !== "core.fsmonitor=false" && a !== "diff.autoRefreshIndex=false");
+      baseFastCmds.push(sub);
+      if (sub === "status") return { code: 0, stdout: "## development...origin/development\0", stderr: "" };
+      if (sub === "rev-parse") return { code: 0, stdout: `${HEAD}\n`, stderr: "" };
+      throw new Error(`unexpected extra git call: ${sub}`);
+    };
+    const fastSnap = await collectServiceSessionSnapshot(
+      { id: "../ms-clean", name: "ms-clean", root: "C:/Dev/Global66/ms-clean", relPath: "", isSibling: true },
+      null,
+      {},
+      { exec: baseFastExec },
+    );
+    assert.equal(fastSnap.error, undefined);
+    assert.equal(fastSnap.files.length, 0);
+    assert.equal(fastSnap.baseRef, "origin/development");
+    assert.equal(fastSnap.baseHash, HEAD);
+    assert.deepEqual(baseFastCmds.sort(), ["rev-parse", "status"]);
+
+    // 5. Clean feature-branch snapshot reuses cleanSnapshotCache on second refresh (0 diff/rev-list calls)
+    const BASE = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const cleanSnapshotCache = new Map();
+    const baseRefCache = new Map();
+    let diffCalls = 0;
+    const featCleanExec = async (_cmd, args) => {
+      const sub = args.find((a) => !a.startsWith("-") && a !== "core.fsmonitor=false" && a !== "diff.autoRefreshIndex=false");
+      if (sub === "status") return { code: 0, stdout: "## nmunoz/dev/BMB-4570...origin/nmunoz/dev/BMB-4570 [ahead 1]\0", stderr: "" };
+      if (sub === "rev-parse") return { code: 0, stdout: `${HEAD}\n`, stderr: "" };
+      if (sub === "symbolic-ref") return { code: 0, stdout: "refs/remotes/origin/development\n", stderr: "" };
+      if (sub === "for-each-ref") return { code: 0, stdout: "origin/development\n", stderr: "" };
+      if (sub === "merge-base") return { code: 0, stdout: `${BASE}\n`, stderr: "" };
+      if (sub === "diff") {
+        diffCalls += 1;
+        if (args.includes("--name-status")) return { code: 0, stdout: "M\0src/app.js\0", stderr: "" };
+        if (args.includes("--numstat")) return { code: 0, stdout: "4\t1\tsrc/app.js\0", stderr: "" };
+        return { code: 0, stdout: "src/app.js\0", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const svc = { id: ".", name: "ms-company", root: "/ws/ms-company", relPath: "", isSibling: false };
+    const snap1 = await collectServiceSessionSnapshot(svc, null, { baseRefCache, cleanSnapshotCache }, { exec: featCleanExec });
+    assert.equal(snap1.files.length, 1);
+    assert.equal(diffCalls, 2);
+    const snap2 = await collectServiceSessionSnapshot(svc, null, { baseRefCache, cleanSnapshotCache }, { exec: featCleanExec });
+    assert.equal(snap2.files.length, 1);
+    assert.equal(snap2.files[0].path, "src/app.js");
+    assert.equal(diffCalls, 2, "second clean snapshot must reuse cleanSnapshotCache with 0 diff spawns");
+
+    // 6. selectSnapshotCandidateRepos splits corePrimary vs secondaryPrimary and prioritizes dirty sessionRepos
+    const part = selectSnapshotCandidateRepos(
+      [
+        { id: "../clean-sib", name: "clean-sib", root: "C:/Dev/Global66/clean-sib", isSibling: true, workingCount: 0, aheadCount: 0 },
+        { id: ".", name: "ms-company", root: "C:/Dev/Global66/ms-company", isSibling: false, workingCount: 0, aheadCount: 0 },
+        { id: "../dirty-sib", name: "dirty-sib", root: "C:/Dev/Global66/dirty-sib", isSibling: true, workingCount: 2, aheadCount: 0 },
+        { id: "../untouched", name: "untouched", root: "C:/Dev/Global66/untouched", isSibling: true, workingCount: 0, aheadCount: 0 },
+      ],
+      {
+        workspaceRoot: "C:\\Dev\\Global66\\ms-company",
+        sessionRepos: ["C:/Dev/Global66/clean-sib", "C:/Dev/Global66/dirty-sib"],
+        isWindows: true,
+      },
+    );
+    assert.deepEqual(part.corePrimary.map((s) => s.name), ["ms-company"]);
+    assert.deepEqual(part.secondaryPrimary.map((s) => s.name), ["dirty-sib", "clean-sib"]);
+    assert.deepEqual(part.deferred.map((s) => s.name), ["untouched"]);
+
+    // 7. runWithConcurrency respects budgetMs + minCompleted and returns partial results cleanly
+    let fakeNow = 1000;
+    const budgetedOut = await runWithConcurrency(
+      ["a", "b", "c", "d"],
+      1,
+      async (item) => {
+        fakeNow += 60;
+        return item.toUpperCase();
+      },
+      null,
+      { budgetMs: 100, minCompleted: 1, nowFn: () => fakeNow },
+    );
+    assert.equal(budgetedOut[0], "A");
+    assert.equal(budgetedOut[1], "B");
+    assert.equal(budgetedOut[2], undefined, "items past budgetMs must not launch");
+    assert.equal(budgetedOut[3], undefined);
   });
 
   test("regression: cognivisor-tabs guards all shared() reads inside render and panel sync against NullException", () => {

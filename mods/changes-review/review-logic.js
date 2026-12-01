@@ -1485,10 +1485,13 @@ export const MAX_UNTRACKED_COUNT_BYTES = 400_000;
 export const DEFAULT_GIT_EXEC_TIMEOUT_MS = 10_000;
 export const DEFAULT_HC_READ_TIMEOUT_MS = 2_500;
 export const DEFAULT_REFRESH_WATCHDOG_MS = 18_000;
+export const WINDOWS_REFRESH_WATCHDOG_MS = 25_000;
 export const SMALL_WORKSPACE_REPO_CAP = 6;
 export const MAX_SIBLING_HEAD_PROBES = 250;
 export const DEFAULT_BASE_REF_CACHE_TTL_MS = 60_000;
 export const MAX_BASE_REF_CACHE_ENTRIES = 64;
+export const DEFAULT_CLEAN_SNAPSHOT_CACHE_TTL_MS = 60_000;
+export const MAX_CLEAN_SNAPSHOT_CACHE_ENTRIES = 64;
 
 /**
  * Parse a branch name from raw `.git/HEAD` content (`ref: refs/heads/<branch>`).
@@ -1543,22 +1546,40 @@ export async function readLocalGitHeadBranch(repoRoot, fsDeps = fsPromises) {
 
 /**
  * Run an async worker across `items` with a bounded worker pool (avoiding lockstep chunk stalls)
- * while preserving input order and aborting launches immediately whenever `isStale()` turns true.
+ * while preserving input order and aborting launches immediately whenever `isStale()` turns true
+ * or an optional time budget (`opts.budgetMs`) expires after at least `opts.minCompleted` items.
  */
-export async function runWithConcurrency(items, concurrency, workerFn, isStale = null) {
+export async function runWithConcurrency(items, concurrency, workerFn, isStale = null, opts = null) {
   const list = Array.isArray(items) ? items : [];
   if (list.length === 0) return [];
   const limit = Math.max(1, Math.min(list.length, Math.trunc(Number(concurrency) || 1)));
+  const budgetMs = Number.isFinite(Number(opts?.budgetMs)) && Number(opts.budgetMs) > 0
+    ? Number(opts.budgetMs)
+    : 0;
+  const minCompleted = Number.isFinite(Number(opts?.minCompleted)) && Number(opts.minCompleted) > 0
+    ? Math.trunc(Number(opts.minCompleted))
+    : 0;
+  const nowFn = typeof opts?.nowFn === "function" ? opts.nowFn : Date.now;
+  const startedAt = budgetMs > 0 ? nowFn() : 0;
   const results = new Array(list.length);
   let nextIdx = 0;
+  let completedCount = 0;
+
+  const budgetExceeded = () => (
+    budgetMs > 0 &&
+    completedCount >= minCompleted &&
+    (nowFn() - startedAt) >= budgetMs
+  );
 
   const worker = async () => {
     while (true) {
       if (typeof isStale === "function" && isStale()) return;
+      if (budgetExceeded()) return;
       const idx = nextIdx;
       if (idx >= list.length) return;
       nextIdx += 1;
       results[idx] = await workerFn(list[idx], idx);
+      completedCount += 1;
     }
   };
 
@@ -1571,6 +1592,9 @@ export async function runWithConcurrency(items, concurrency, workerFn, isStale =
  * - `primary`: repositories guaranteed to be inspected with Git immediately (`workspaceRoot` repo,
  *   active tab `paneCwds`, previously touched `sessionRepos`, plus child repos of a small non-git
  *   multi-repo folder <= `smallWorkspaceCap`), ordered highest-priority first.
+ * - `corePrimary`: active `workspaceRoot` and active tab `paneCwds` (rank 0-1, always snapshotted first).
+ * - `secondaryPrimary`: restored `sessionRepos` (dirty/ahead repos ordered before clean repos) and
+ *   small-container children (rank 2-3, snapshotted within the remaining refresh time budget).
  * - `deferred`: sibling repositories (or extra child repos in a large shared parent folder) that
  *   MUST NOT run `git` unless matched by cheap session signals (agent transcript or same feature branch).
  */
@@ -1585,7 +1609,7 @@ export function selectSnapshotCandidateRepos(
   } = {},
 ) {
   const list = Array.isArray(candidateServices) ? candidateServices.filter((s) => Boolean(s?.root)) : [];
-  if (list.length === 0) return { primary: [], deferred: [] };
+  if (list.length === 0) return { primary: [], corePrimary: [], secondaryPrimary: [], deferred: [] };
 
   const cmpWs = workspaceRoot ? normCmpStr(workspaceRoot, isWindows) : "";
   const normCwds = (Array.isArray(paneCwds) ? paneCwds : []).map((c) => normPathStr(c)).filter(Boolean);
@@ -1622,7 +1646,14 @@ export function selectSnapshotCandidateRepos(
     const inSmallContainer = Boolean(includeSmallWorkspaceChildren && !s.isSibling);
 
     if (inWorkspaceRoot || inPaneCwd || inSessionRepos || inSmallContainer) {
-      const rank = inWorkspaceRoot ? 0 : inPaneCwd ? 1 : inSessionRepos ? 2 : 3;
+      const hasKnownChanges = Boolean((Number(s.workingCount) || 0) > 0 || (Number(s.aheadCount) || 0) > 0);
+      const rank = inWorkspaceRoot
+        ? 0
+        : inPaneCwd
+          ? 1
+          : inSessionRepos
+            ? (hasKnownChanges ? 2 : 2.5)
+            : 3;
       prioritizedPrimary.push({ service: s, rank, idx: i });
     } else {
       deferred.push(s);
@@ -1630,8 +1661,16 @@ export function selectSnapshotCandidateRepos(
   }
 
   prioritizedPrimary.sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx));
+  const corePrimary = [];
+  const secondaryPrimary = [];
+  for (const item of prioritizedPrimary) {
+    if (item.rank <= 1) corePrimary.push(item.service);
+    else secondaryPrimary.push(item.service);
+  }
   return {
     primary: prioritizedPrimary.map((item) => item.service),
+    corePrimary,
+    secondaryPrimary,
     deferred,
   };
 }
@@ -1725,6 +1764,46 @@ export function formatRefreshTimeoutError(phase, timeoutMs = DEFAULT_REFRESH_WAT
   const sec = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_REFRESH_WATCHDOG_MS) / 1000));
   const cleanPhase = String(phase || "refresh").trim() || "refresh";
   return `Timed out loading changes during "${cleanPhase}" (${sec}s). Click Retry or restart herdr-core if it persists.`;
+}
+
+/**
+ * Compute exponential backoff delay (ms) for automatic background refreshes after consecutive
+ * watchdog timeouts so stalled repositories do not cause a continuous 30s retry/log storm.
+ */
+export function computeRefreshTimeoutBackoffMs(consecutiveTimeouts) {
+  const n = Math.max(0, Math.trunc(Number(consecutiveTimeouts) || 0));
+  if (n <= 0) return 0;
+  return Math.min(120_000, 15_000 * (2 ** Math.min(n - 1, 3)));
+}
+
+/**
+ * Wrap a host `exec(cmd, args, opts)` function with a JS-side `raceWithTimeout` guard so
+ * hung subprocesses (e.g., stalled `git.exe` spawns on Windows) always settle cleanly within
+ * `opts.timeout` / `defaultTimeoutMs` instead of starving worker pools.
+ */
+export function wrapBoundedExec(execFn, { timeoutMs = DEFAULT_GIT_EXEC_TIMEOUT_MS, timer = null } = {}) {
+  if (typeof execFn !== "function") return execFn;
+  return (cmd, args, opts = {}) => {
+    const effectiveMs = Number.isFinite(Number(opts?.timeout)) && Number(opts.timeout) > 0
+      ? Math.trunc(Number(opts.timeout))
+      : timeoutMs;
+    const timeoutResult = { code: 124, stdout: "", stderr: `${cmd} timed out after ${effectiveMs}ms`, timedOut: true };
+    let promise;
+    try {
+      promise = execFn(cmd, args, opts);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return raceWithTimeout(
+      Promise.resolve(promise).catch((err) => ({
+        code: 1,
+        stdout: "",
+        stderr: String(err?.message || err || "exec failed"),
+      })),
+      effectiveMs,
+      { fallback: timeoutResult, timer },
+    );
+  };
 }
 
 /**
@@ -2266,12 +2345,14 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
 
     const records = status.stdout.split("\0").filter(Boolean);
     let branch = service.branch || "HEAD";
+    let parsedHasUpstream = false;
     let parsedAhead = null;
     const rawEntries = [];
     for (const rec of records) {
       if (rec.startsWith("## ")) {
         const parsed = parsePorcelainHeader(rec);
         branch = parsed.branch || branch;
+        parsedHasUpstream = Boolean(parsed.hasUpstream);
         parsedAhead = parsed.ahead;
       } else {
         rawEntries.push(rec);
@@ -2307,6 +2388,42 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
 
     const serviceHasHead = head?.code === 0 && Boolean(String(head.stdout || "").trim());
     const headHash = serviceHasHead ? String(head.stdout || "").trim() : "";
+
+    // Zero-extra-git fast-path for clean base-branch repos tracked to upstream with 0 ahead commits
+    // and unchanged session startHead: guaranteed empty diff without spawning base-ref or diff git calls.
+    const isSyncedCleanBaseBranch = Boolean(
+      serviceHasHead &&
+      workingMap.size === 0 &&
+      parsedHasUpstream &&
+      parsedAhead === 0 &&
+      branch &&
+      branch !== "HEAD" &&
+      BASE_BRANCH_NAMES.has(branch) &&
+      (!baselineRepo?.startHead || baselineRepo.startHead === headHash),
+    );
+    if (isSyncedCleanBaseBranch) {
+      const fastBaseRef = `origin/${branch}`;
+      service.workingCount = 0;
+      service.aheadCount = 0;
+      service.branch = branch;
+      service.baseRef = fastBaseRef;
+      service.baseHash = headHash;
+      return {
+        service,
+        files: [],
+        workingFiles: [],
+        committedPaths: new Set(),
+        branch,
+        headHash,
+        hasHead: true,
+        baseRef: fastBaseRef,
+        baseHash: headHash,
+        baseSource: "base",
+        rawCount: 0,
+        aheadCount: 0,
+        touched: false,
+      };
+    }
 
     const baseInfo = await resolveRepoBaseRefWithExec(
       service.root,
@@ -2370,6 +2487,50 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
     const needRevListCount = Boolean(
       parsedAhead === null && baseInfo.hasHead && baseInfo.baseHash && baseInfo.baseHash !== headHash,
     );
+
+    // Clean-repo committed-diff cache: when workingMap is empty, `git diff <baseHash>` is
+    // strictly a pure function of `(headHash, baseHash)`, saving 2-4 git spawns per clean feature repo.
+    const cleanSnapshotCache = opts?.cleanSnapshotCache instanceof Map ? opts.cleanSnapshotCache : null;
+    const cleanCacheTtlMs = Number.isFinite(Number(opts?.cleanSnapshotCacheTtlMs)) && Number(opts.cleanSnapshotCacheTtlMs) > 0
+      ? Number(opts.cleanSnapshotCacheTtlMs)
+      : DEFAULT_CLEAN_SNAPSHOT_CACHE_TTL_MS;
+    const canUseCleanCache = Boolean(
+      cleanSnapshotCache &&
+      workingMap.size === 0 &&
+      baseInfo.hasHead &&
+      baseInfo.baseHash &&
+      headHash,
+    );
+    const cleanCacheKey = canUseCleanCache
+      ? `${normPathStr(service.root)}|${on || ""}|${headHash}|${baseInfo.baseHash}|${needCommittedPaths ? 1 : 0}`
+      : "";
+    if (canUseCleanCache && !opts?.bypassCleanSnapshotCache) {
+      const cachedSnap = cleanSnapshotCache.get(cleanCacheKey);
+      if (cachedSnap && (Date.now() - cachedSnap.ts) < cleanCacheTtlMs) {
+        const clonedFiles = cachedSnap.files.map((f) => ({ ...f }));
+        const aheadCount = parsedAhead !== null ? parsedAhead : cachedSnap.aheadCount;
+        service.workingCount = 0;
+        service.aheadCount = aheadCount;
+        service.branch = branch;
+        service.baseRef = baseInfo.baseRef;
+        service.baseHash = baseInfo.baseHash;
+        return {
+          service,
+          files: clonedFiles,
+          workingFiles: [],
+          committedPaths: new Set(cachedSnap.committedPaths),
+          branch,
+          headHash,
+          hasHead: true,
+          baseRef: baseInfo.baseRef,
+          baseHash: baseInfo.baseHash,
+          baseSource: baseInfo.baseSource,
+          rawCount: 0,
+          aheadCount,
+          touched: clonedFiles.length > 0,
+        };
+      }
+    }
 
     let nameStatusRes;
     let numstatRes;
@@ -2509,6 +2670,19 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
     service.branch = branch;
     service.baseRef = baseInfo.baseRef;
     service.baseHash = baseInfo.baseHash;
+
+    if (canUseCleanCache && cleanCacheKey) {
+      if (cleanSnapshotCache.size >= MAX_CLEAN_SNAPSHOT_CACHE_ENTRIES && !cleanSnapshotCache.has(cleanCacheKey)) {
+        const oldestKey = cleanSnapshotCache.keys().next().value;
+        if (oldestKey !== undefined) cleanSnapshotCache.delete(oldestKey);
+      }
+      cleanSnapshotCache.set(cleanCacheKey, {
+        ts: Date.now(),
+        files: files.map((f) => ({ ...f })),
+        committedPaths: Array.from(committedPaths),
+        aheadCount,
+      });
+    }
 
     return {
       service,
