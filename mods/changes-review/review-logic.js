@@ -237,17 +237,30 @@ export function isIgnoredWatchPath(changedPath, repoRoot) {
     while (p < len && lower.charCodeAt(p) === 47) p += 1;
     const tail = p < len ? lower.slice(p) : "";
     const afterGit = tail.indexOf("//") === -1 ? tail : tail.replace(/\/+/g, "/").replace(/\/$/, "");
-    if (
-      afterGit === "index" ||
-      afterGit === "head" ||
-      afterGit === "merge_head" ||
-      afterGit === "rebase-head" ||
-      afterGit === "cherry_pick_head" ||
-      afterGit.startsWith("refs/") ||
-      afterGit.startsWith("rebase-merge/") ||
-      afterGit.startsWith("rebase-apply/")
-    ) {
+    const checkGitSubpath = (sub) => (
+      sub === "index" ||
+      sub === "head" ||
+      sub === "gitdir" ||
+      sub === "merge_head" ||
+      sub === "rebase-head" ||
+      sub === "cherry_pick_head" ||
+      sub.startsWith("refs/") ||
+      sub.startsWith("rebase-merge/") ||
+      sub.startsWith("rebase-apply/")
+    );
+    if (checkGitSubpath(afterGit)) {
       return false;
+    }
+    // Allow linked worktree lifecycle & commit state changes under `.git/worktrees/<name>/...`
+    // (skipping `*.lock` files and logs).
+    if (afterGit.startsWith("worktrees/")) {
+      const rest = afterGit.slice("worktrees/".length);
+      const slashIdx = rest.indexOf("/");
+      if (slashIdx < 0) return false;
+      const wtSub = rest.slice(slashIdx + 1);
+      if (!wtSub || (!wtSub.endsWith(".lock") && checkGitSubpath(wtSub))) {
+        return false;
+      }
     }
     return true;
   }
@@ -256,6 +269,31 @@ export function isIgnoredWatchPath(changedPath, repoRoot) {
   if (lastSeg === ".ds_store" || lastSeg === "thumbs.db" || lastSeg.endsWith("~")) return true;
   for (let i = 0; i < WATCH_SKIP_EXTS.length; i += 1) {
     if (lastSeg.endsWith(WATCH_SKIP_EXTS[i])) return true;
+  }
+  return false;
+}
+
+export function isRelevantWorktreeGitDirChange(changedPaths, worktreeGitDir) {
+  if (!Array.isArray(changedPaths) || changedPaths.length === 0) return true;
+  for (const p of changedPaths) {
+    if (!p) continue;
+    const rel = getRelToRepo(p, worktreeGitDir);
+    const target = (rel !== null ? rel : normPathStr(p)).toLowerCase().replace(/^\/+/, "");
+    if (!target) return true;
+    if (target.endsWith(".lock")) continue;
+    if (
+      target === "index" ||
+      target === "head" ||
+      target === "gitdir" ||
+      target === "merge_head" ||
+      target === "rebase-head" ||
+      target === "cherry_pick_head" ||
+      target.startsWith("refs/") ||
+      target.startsWith("rebase-merge/") ||
+      target.startsWith("rebase-apply/")
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -816,19 +854,27 @@ function escapeRegexLiteral(str) {
  * and `ms-product-gateway` both on `nmunoz/dev/extract-accounts-with-mirror`) review together.
  * Base branches (`main`, `master`, `development`, `develop`, `release`, `ci`, `HEAD`) are never included.
  */
-export function collectActiveFeatureBranches(serviceResults, { workspaceRoot = "", paneCwds = [], isWindows = false } = {}) {
+export function collectActiveFeatureBranches(
+  serviceResults,
+  { workspaceRoot = "", paneCwds = [], activeWorktreeRoots = null, isWindows = false } = {},
+) {
   const active = new Set();
   const cmpWs = workspaceRoot ? normCmpStr(workspaceRoot, isWindows) : "";
   const normCwds = (Array.isArray(paneCwds) ? paneCwds : []).map((c) => normPathStr(c)).filter(Boolean);
+  const activeWtSet = new Set(
+    (activeWorktreeRoots ? Array.from(activeWorktreeRoots) : []).map((r) => normCmpStr(r, isWindows)).filter(Boolean),
+  );
   for (const res of Array.isArray(serviceResults) ? serviceResults : []) {
     if (!res || res.error) continue;
     const branch = String(res.branch || res.service?.branch || "").trim();
     if (!branch || BASE_BRANCH_NAMES.has(branch)) continue;
     const normRoot = normPathStr(res.service?.root);
     if (!normRoot) continue;
-    const inWs = Boolean(cmpWs && normCmpStr(normRoot, isWindows) === cmpWs);
+    const cmpRoot = normCmpStr(normRoot, isWindows);
+    const inWs = Boolean(cmpWs && cmpRoot === cmpWs);
     const inCwd = normCwds.some((c) => isSameOrChildPath(c, normRoot, isWindows));
-    if (inWs || inCwd) {
+    const inWt = Boolean(cmpRoot && activeWtSet.has(cmpRoot));
+    if (inWs || inCwd || inWt) {
       active.add(branch);
     }
   }
@@ -1544,6 +1590,563 @@ export async function readLocalGitHeadBranch(repoRoot, fsDeps = fsPromises) {
   }
 }
 
+export const WORKTREE_MAIN_OVERRIDE = "__main__";
+
+/**
+ * Resolve `rawTarget` against `baseDir` with pure cross-platform `/` normalization,
+ * collapsing `.` and `..` segments cleanly for POSIX, Windows drive (`C:/...`), and UNC (`//...`) paths.
+ */
+export function resolveNormalizedPath(baseDir, rawTarget) {
+  const cleanTarget = String(rawTarget || "").trim().replace(/\\/g, "/");
+  if (!cleanTarget) return normPathStr(baseDir);
+
+  let combined;
+  if (/^(?:[a-zA-Z]:\/|\/|\/\/)/.test(cleanTarget)) {
+    combined = cleanTarget;
+  } else {
+    const cleanBase = normPathStr(baseDir);
+    combined = cleanBase ? `${cleanBase}/${cleanTarget}` : cleanTarget;
+  }
+
+  let prefix = "";
+  let rest = combined;
+  const uncMatch = rest.match(/^(\/\/[^/]+\/[^/]+)(?:\/(.*))?$/);
+  const driveMatch = !uncMatch ? rest.match(/^([a-zA-Z]:)(?:\/(.*))?$/) : null;
+  if (uncMatch) {
+    prefix = uncMatch[1];
+    rest = uncMatch[2] || "";
+  } else if (driveMatch) {
+    prefix = driveMatch[1];
+    rest = driveMatch[2] || "";
+  } else if (rest.startsWith("/")) {
+    prefix = "/";
+    rest = rest.slice(1);
+  }
+
+  const stack = [];
+  for (const part of rest.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else if (!prefix) {
+        stack.push("..");
+      }
+    } else {
+      stack.push(part);
+    }
+  }
+
+  if (prefix === "/") return `/${stack.join("/")}`;
+  if (prefix) return stack.length > 0 ? `${prefix}/${stack.join("/")}` : prefix;
+  return stack.join("/");
+}
+
+/**
+ * Parse the main repository root from a resolved linked-worktree gitdir path
+ * (e.g. `/repos/app/.git/worktrees/feat-x` -> `{ isWorktree: true, mainRepoRoot: "/repos/app", worktreeName: "feat-x", worktreeGitDir }`).
+ * Returns `null` for non-worktree gitdirs (such as submodules under `.git/modules/...`).
+ */
+export function parseWorktreeMainRepoFromGitDir(gitDirPath) {
+  const norm = normPathStr(gitDirPath);
+  if (!norm) return null;
+  const stdMatch = norm.match(/^(.+)\/\.git\/worktrees\/([^/]+)$/i);
+  if (stdMatch) {
+    return {
+      isWorktree: true,
+      mainRepoRoot: normPathStr(stdMatch[1]),
+      worktreeName: stdMatch[2],
+      worktreeGitDir: norm,
+    };
+  }
+  const bareMatch = norm.match(/^(.+)\/worktrees\/([^/]+)$/i);
+  if (bareMatch && !bareMatch[1].toLowerCase().endsWith("/.git")) {
+    return {
+      isWorktree: true,
+      mainRepoRoot: normPathStr(bareMatch[1]),
+      worktreeName: bareMatch[2],
+      worktreeGitDir: norm,
+    };
+  }
+  return null;
+}
+
+/**
+ * Inspect `<repoRoot>/.git` without spawning `git` to determine whether `repoRoot` is a linked
+ * Git worktree and, if so, resolve its `mainRepoRoot` and `worktreeGitDir`.
+ */
+export async function inspectLocalGitWorktreeMeta(repoRoot, fsDeps = fsPromises) {
+  const normRoot = normPathStr(repoRoot);
+  if (!normRoot) {
+    return { isWorktree: false, mainRepoRoot: "", worktreeName: "", worktreeGitDir: "" };
+  }
+  const api = fsDeps || fsPromises;
+  const reader = typeof api.readFile === "function" ? api.readFile : fsPromises.readFile;
+  if (typeof reader !== "function") {
+    return { isWorktree: false, mainRepoRoot: normRoot, worktreeName: "", worktreeGitDir: "" };
+  }
+  try {
+    const rawPointer = await reader(join(String(repoRoot), ".git"), "utf8");
+    const m = String(rawPointer || "").match(/^\s*gitdir:\s*(.+?)\s*$/mi);
+    if (!m) {
+      return { isWorktree: false, mainRepoRoot: normRoot, worktreeName: "", worktreeGitDir: "" };
+    }
+    const resolvedGitDir = resolveNormalizedPath(normRoot, m[1].trim());
+    const parsed = parseWorktreeMainRepoFromGitDir(resolvedGitDir);
+    if (parsed && parsed.mainRepoRoot) {
+      return parsed;
+    }
+    return { isWorktree: false, mainRepoRoot: normRoot, worktreeName: "", worktreeGitDir: resolvedGitDir };
+  } catch {
+    // `.git` is a normal directory (main repository) or missing.
+    return { isWorktree: false, mainRepoRoot: normRoot, worktreeName: "", worktreeGitDir: "" };
+  }
+}
+
+/**
+ * Discover all existing linked Git worktrees registered under `<mainRepoRoot>/.git/worktrees`
+ * using direct filesystem reads (zero `git` subprocess spawns).
+ */
+export async function readLocalLinkedWorktrees(mainRepoRoot, fsDeps = fsPromises) {
+  const normMain = normPathStr(mainRepoRoot);
+  if (!normMain) return [];
+  const api = fsDeps || fsPromises;
+  const dirReader = typeof api.readdir === "function" ? api.readdir : fsPromises.readdir;
+  const fileReader = typeof api.readFile === "function" ? api.readFile : fsPromises.readFile;
+  const statFn = typeof api.stat === "function" ? api.stat : fsPromises.stat;
+  const existsFn = typeof api.exists === "function" ? api.exists : fsPromises.exists;
+  if (typeof dirReader !== "function" || typeof fileReader !== "function") return [];
+
+  const worktreesBase = join(String(mainRepoRoot), ".git", "worktrees");
+  let entries;
+  try {
+    entries = await dirReader(worktreesBase, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+
+  const results = [];
+  const seenRoots = new Set();
+  const isWin = isWindowsDrivePath(normMain);
+
+  for (const entry of entries) {
+    const wtName = typeof entry === "string" ? entry : (direntIsDir(entry) ? entry.name : "");
+    if (!wtName || wtName === "." || wtName === "..") continue;
+    const wtMetaDir = join(worktreesBase, wtName);
+    const gitdirFile = join(wtMetaDir, "gitdir");
+    let rawGitdir = "";
+    try {
+      rawGitdir = String(await fileReader(gitdirFile, "utf8") || "").trim();
+    } catch {
+      continue;
+    }
+    if (!rawGitdir) continue;
+    const resolvedGitFile = resolveNormalizedPath(normPathStr(wtMetaDir), rawGitdir);
+    const wtRoot = resolvedGitFile.replace(/\/\.git$/i, "");
+    const normWtRoot = normPathStr(wtRoot);
+    const cmpWtRoot = normCmpStr(normWtRoot, isWin);
+    if (!normWtRoot || !cmpWtRoot || cmpWtRoot === normCmpStr(normMain, isWin) || seenRoots.has(cmpWtRoot)) {
+      continue;
+    }
+
+    // Verify worktree directory still exists on disk (ignore stale/prunable registrations).
+    let existsOnDisk = false;
+    if (typeof statFn === "function") {
+      try {
+        const st = await statFn(normWtRoot);
+        existsOnDisk = Boolean(st);
+      } catch {
+        existsOnDisk = false;
+      }
+    } else if (typeof existsFn === "function") {
+      try {
+        existsOnDisk = Boolean(await existsFn(normWtRoot));
+      } catch {
+        existsOnDisk = false;
+      }
+    } else {
+      existsOnDisk = true;
+    }
+    if (!existsOnDisk) continue;
+
+    let branch = "";
+    try {
+      const rawHead = await fileReader(join(wtMetaDir, "HEAD"), "utf8");
+      branch = parseGitHeadBranch(typeof rawHead === "string" ? rawHead : String(rawHead || ""));
+    } catch {
+      branch = "";
+    }
+
+    let createdAtMs = 0;
+    if (typeof statFn === "function") {
+      try {
+        const st = await statFn(gitdirFile);
+        const birth = Number(st?.birthtimeMs || 0);
+        const mtime = Number(st?.mtimeMs || 0);
+        createdAtMs = Number.isFinite(birth) && birth > 0 ? birth : (Number.isFinite(mtime) && mtime > 0 ? mtime : 0);
+      } catch {
+        createdAtMs = 0;
+      }
+    }
+
+    seenRoots.add(cmpWtRoot);
+    const name = normWtRoot.split("/").filter(Boolean).pop() || wtName;
+    results.push({
+      root: normWtRoot,
+      name,
+      worktreeName: wtName,
+      mainRepoRoot: normMain,
+      worktreeGitDir: normPathStr(wtMetaDir),
+      branch,
+      createdAtMs,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Parse lock-free `git worktree list --porcelain` output (used as SSH fallback when local
+ * filesystem inspection is unavailable). Returns `{ mainRepoRoot, worktrees }`.
+ */
+export function parseGitWorktreeListPorcelain(stdout) {
+  const text = String(stdout || "");
+  if (!text.trim()) return { mainRepoRoot: "", worktrees: [] };
+  const blocks = text.split(/\r?\n\r?\n+/).map((b) => b.trim()).filter(Boolean);
+  const parsed = [];
+  for (const block of blocks) {
+    let root = "";
+    let branch = "";
+    let prunable = false;
+    let bare = false;
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("worktree ")) {
+        root = normPathStr(line.slice("worktree ".length).trim());
+      } else if (line.startsWith("branch ")) {
+        const ref = line.slice("branch ".length).trim();
+        branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+      } else if (line === "prunable" || line.startsWith("prunable ")) {
+        prunable = true;
+      } else if (line === "bare") {
+        bare = true;
+      }
+    }
+    if (root) parsed.push({ root, branch, prunable, bare });
+  }
+  if (parsed.length === 0) return { mainRepoRoot: "", worktrees: [] };
+  const mainRepoRoot = parsed[0].root;
+  const worktrees = [];
+  for (let i = 1; i < parsed.length; i += 1) {
+    const item = parsed[i];
+    if (item.prunable || item.bare) continue;
+    const name = item.root.split("/").filter(Boolean).pop() || `worktree-${i}`;
+    worktrees.push({
+      root: item.root,
+      name,
+      worktreeName: name,
+      mainRepoRoot,
+      worktreeGitDir: "",
+      branch: item.branch,
+      createdAtMs: 0,
+    });
+  }
+  return { mainRepoRoot, worktrees };
+}
+
+function tokenizeSimpleShellArgs(argStr) {
+  const tokens = [];
+  const s = String(argStr || "");
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /\s/.test(s[i])) i += 1;
+    if (i >= s.length) break;
+    let tok = "";
+    const ch = s[i];
+    if (ch === "\"" || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < s.length && s[i] !== quote) {
+        if (quote === "\"" && s[i] === "\\" && i + 1 < s.length && (s[i + 1] === "\"" || s[i + 1] === "\\")) {
+          i += 1;
+        }
+        tok += s[i];
+        i += 1;
+      }
+      if (i < s.length && s[i] === quote) i += 1;
+    } else {
+      while (i < s.length && !/\s/.test(s[i])) {
+        if (s[i] === ";" || s[i] === "&" || s[i] === "|") break;
+        tok += s[i];
+        i += 1;
+      }
+      if (!tok && (s[i] === ";" || s[i] === "&" || s[i] === "|")) break;
+    }
+    if (tok) tokens.push(tok);
+    if (i < s.length && (s[i] === ";" || s[i] === "&" || s[i] === "|")) break;
+  }
+  return tokens;
+}
+
+const WORKTREE_ADD_FLAGS_WITH_VALUE = new Set(["-b", "-B", "--reason", "--orphan"]);
+
+/**
+ * Extract target path(s) from `git worktree add [options] <path>` invocations in a session
+ * terminal transcript, supporting `-C <dir>`, `-b/-B <branch>`, quoted paths, and Windows separators.
+ * Returns `{ path, gitCwd }[]` in chronological order (oldest -> newest).
+ */
+export function extractWorktreeAddTargetsFromTranscript(transcript) {
+  if (typeof transcript !== "string" || !transcript) return [];
+  const clean = stripAnsiEscapes(transcript);
+  if (!clean) return [];
+  const matches = [];
+  const cmdRe = /\bgit\s+([^\r\n;|&]*?\bworktree\s+add\b[^\r\n;|&]*)/gi;
+  let m;
+  while ((m = cmdRe.exec(clean)) !== null) {
+    const tokens = tokenizeSimpleShellArgs(m[1]);
+    let gitCwd = "";
+    let addIdx = -1;
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (tokens[i] === "-C" && i + 1 < tokens.length) {
+        gitCwd = tokens[i + 1];
+        i += 1;
+        continue;
+      }
+      if (tokens[i].toLowerCase() === "worktree" && tokens[i + 1]?.toLowerCase() === "add") {
+        addIdx = i + 2;
+        break;
+      }
+    }
+    if (addIdx < 0) continue;
+    let targetPath = "";
+    for (let i = addIdx; i < tokens.length; i += 1) {
+      const t = tokens[i];
+      if (t === "--") {
+        targetPath = tokens[i + 1] || "";
+        break;
+      }
+      if (WORKTREE_ADD_FLAGS_WITH_VALUE.has(t)) {
+        i += 1;
+        continue;
+      }
+      if (t.startsWith("-")) continue;
+      targetPath = t;
+      break;
+    }
+    if (targetPath) {
+      matches.push({ path: targetPath, gitCwd });
+    }
+  }
+  return matches;
+}
+
+function worktreeMentionedWithPathCue(wt, mainRepoRoot, transcript, isWindows = false) {
+  if (!wt?.root || !transcript) return false;
+  const rawTr = String(transcript).replace(/\\/g, "/");
+  const tr = isWindows ? rawTr.toLowerCase() : rawTr;
+  const normRoot = normPathStr(wt.root);
+  const cmpRoot = isWindows ? normRoot.toLowerCase() : normRoot;
+  if (cmpRoot && tr.includes(`${cmpRoot}/`)) return true;
+
+  const normMain = normPathStr(mainRepoRoot);
+  const cmpMain = isWindows ? normMain.toLowerCase() : normMain;
+  if (cmpMain && cmpRoot.startsWith(cmpMain + "/")) {
+    const relFromMain = cmpRoot.slice(cmpMain.length + 1);
+    if (relFromMain.length >= 2) {
+      const relRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(relFromMain)}(?:\\/|\\s|"|'|\`|$)`);
+      if (relRe.test(tr)) return true;
+    }
+  }
+
+  const cmpName = isWindows ? String(wt.name || "").toLowerCase() : String(wt.name || "");
+  if (cmpName && cmpName.length >= 3) {
+    const nameWithSlashRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(cmpName)}\\/`);
+    if (nameWithSlashRe.test(tr)) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolve per-tab Git worktree bindings and main-repo shadowing so a session working inside a
+ * linked Git worktree reviews ONLY that worktree's changes and never leaks concurrent edits made
+ * by another agent in the main repository checkout.
+ */
+export function resolveSessionWorktreeBindings({
+  workspaceRoot = "",
+  paneCwds = [],
+  transcript = "",
+  linkedWorktreesByMain = null,
+  workspaceWorktreeMeta = null,
+  persistedBindings = null,
+  sessionStartedAt = 0,
+  isWindows = false,
+} = {}) {
+  const activeBindings = new Map();
+  const shadowedMainRoots = new Set();
+  const activeWorktreeRoots = new Set();
+  const nextPersistedBindings = {};
+
+  const normWs = normPathStr(workspaceRoot);
+  const cmpWs = normCmpStr(normWs, isWindows);
+  const normPaneCwds = (Array.isArray(paneCwds) ? paneCwds : []).map((c) => normPathStr(c)).filter(Boolean);
+  const rawPersisted = persistedBindings && typeof persistedBindings === "object" && !Array.isArray(persistedBindings)
+    ? persistedBindings
+    : {};
+  const persistedByCmpMain = new Map();
+  for (const [k, v] of Object.entries(rawPersisted)) {
+    const normK = normPathStr(k);
+    const cmpK = normCmpStr(normK, isWindows);
+    if (!cmpK || !v || typeof v !== "object") continue;
+    persistedByCmpMain.set(cmpK, {
+      mainRepoRoot: normK,
+      root: v.root === WORKTREE_MAIN_OVERRIDE ? WORKTREE_MAIN_OVERRIDE : normPathStr(v.root),
+      mode: v.mode === "manual" ? "manual" : "auto",
+    });
+  }
+
+  // Case 1: Workspace root itself is a linked worktree -> always shadow its main repository.
+  if (workspaceWorktreeMeta?.isWorktree && workspaceWorktreeMeta.mainRepoRoot && normWs) {
+    const mainNorm = normPathStr(workspaceWorktreeMeta.mainRepoRoot);
+    const cmpMain = normCmpStr(mainNorm, isWindows);
+    if (cmpMain && cmpMain !== cmpWs) {
+      const selfWt = {
+        root: normWs,
+        name: normWs.split("/").filter(Boolean).pop() || workspaceWorktreeMeta.worktreeName || "worktree",
+        worktreeName: workspaceWorktreeMeta.worktreeName || "",
+        mainRepoRoot: mainNorm,
+        worktreeGitDir: normPathStr(workspaceWorktreeMeta.worktreeGitDir || ""),
+        branch: "",
+        createdAtMs: 0,
+      };
+      activeBindings.set(cmpMain, { mainRepoRoot: mainNorm, worktree: selfWt, source: "workspace", mode: "workspace" });
+      shadowedMainRoots.add(cmpMain);
+      activeWorktreeRoots.add(cmpWs);
+    }
+  }
+
+  const addTargets = transcript ? extractWorktreeAddTargetsFromTranscript(transcript) : [];
+  const mapEntries = linkedWorktreesByMain instanceof Map
+    ? Array.from(linkedWorktreesByMain.entries())
+    : (linkedWorktreesByMain && typeof linkedWorktreesByMain === "object" ? Object.entries(linkedWorktreesByMain) : []);
+
+  for (const [rawMainKey, rawList] of mapEntries) {
+    const worktrees = Array.isArray(rawList) ? rawList.filter((w) => Boolean(w?.root)) : [];
+    if (worktrees.length === 0) continue;
+    const mainNorm = normPathStr(worktrees[0].mainRepoRoot || rawMainKey);
+    const cmpMain = normCmpStr(mainNorm, isWindows);
+    if (!cmpMain || activeBindings.has(cmpMain)) continue;
+
+    const findWtByRoot = (targetRoot) => {
+      const cmpTarget = normCmpStr(targetRoot, isWindows);
+      if (!cmpTarget) return null;
+      return worktrees.find((w) => normCmpStr(w.root, isWindows) === cmpTarget) || null;
+    };
+
+    const persisted = persistedByCmpMain.get(cmpMain) || null;
+
+    // Priority 1: Explicit manual user override (`__main__` or specific linked worktree).
+    if (persisted?.mode === "manual") {
+      if (persisted.root === WORKTREE_MAIN_OVERRIDE) {
+        nextPersistedBindings[mainNorm] = { root: WORKTREE_MAIN_OVERRIDE, mode: "manual" };
+        continue;
+      }
+      const manualWt = findWtByRoot(persisted.root);
+      if (manualWt) {
+        activeBindings.set(cmpMain, { mainRepoRoot: mainNorm, worktree: manualWt, source: "manual", mode: "manual" });
+        shadowedMainRoots.add(cmpMain);
+        activeWorktreeRoots.add(normCmpStr(manualWt.root, isWindows));
+        nextPersistedBindings[mainNorm] = { root: normPathStr(manualWt.root), mode: "manual" };
+        continue;
+      }
+    }
+
+    // Priority 2: Active tab pane cwd is inside a linked worktree (including nested `.worktrees/*`).
+    let matchedWt = null;
+    let matchedSource = "";
+    for (const cwd of normPaneCwds) {
+      const found = worktrees.find((w) => isSameOrChildPath(cwd, w.root, isWindows));
+      if (found) {
+        matchedWt = found;
+        matchedSource = "paneCwd";
+        break;
+      }
+    }
+
+    // Priority 3: Explicit `git worktree add` command in session transcript targeting a known worktree.
+    if (!matchedWt && addTargets.length > 0) {
+      for (let i = addTargets.length - 1; i >= 0; i -= 1) {
+        const entry = addTargets[i];
+        const baseCandidates = [];
+        if (entry.gitCwd) baseCandidates.push(resolveNormalizedPath(mainNorm, entry.gitCwd));
+        baseCandidates.push(mainNorm);
+        for (const cwd of normPaneCwds) baseCandidates.push(cwd);
+        for (const base of baseCandidates) {
+          const resolved = resolveNormalizedPath(base, entry.path);
+          const found = findWtByRoot(resolved);
+          if (found) {
+            matchedWt = found;
+            matchedSource = "transcriptAdd";
+            break;
+          }
+        }
+        if (matchedWt) break;
+      }
+    }
+
+    // Priority 4: Previously auto-bound worktree for this tab (survives transcript scrollback).
+    if (!matchedWt && persisted?.mode === "auto" && persisted.root && persisted.root !== WORKTREE_MAIN_OVERRIDE) {
+      const prevWt = findWtByRoot(persisted.root);
+      if (prevWt) {
+        matchedWt = prevWt;
+        matchedSource = "persisted";
+      }
+    }
+
+    // Priority 5: Linked worktree referenced by path in transcript with session corroboration.
+    if (!matchedWt && transcript) {
+      const startedAtNum = Number(sessionStartedAt || 0);
+      const refMatches = [];
+      for (const w of worktrees) {
+        const hasPathCue = worktreeMentionedWithPathCue(w, mainNorm, transcript, isWindows);
+        const mentioned = hasPathCue || serviceMentionedInTranscript(w, transcript, isWindows);
+        if (!mentioned) continue;
+        const createdDuringSession = Boolean(
+          startedAtNum > 0 &&
+          Number(w.createdAtMs || 0) > 0 &&
+          Number(w.createdAtMs) >= (startedAtNum - 60_000),
+        );
+        if (createdDuringSession || hasPathCue) {
+          refMatches.push({ wt: w, createdDuringSession, hasPathCue });
+        }
+      }
+      if (refMatches.length === 1) {
+        matchedWt = refMatches[0].wt;
+        matchedSource = "transcriptRef";
+      } else if (refMatches.length > 1) {
+        const recent = refMatches.filter((r) => r.createdDuringSession);
+        if (recent.length === 1) {
+          matchedWt = recent[0].wt;
+          matchedSource = "transcriptRef";
+        }
+      }
+    }
+
+    if (matchedWt) {
+      activeBindings.set(cmpMain, { mainRepoRoot: mainNorm, worktree: matchedWt, source: matchedSource, mode: "auto" });
+      shadowedMainRoots.add(cmpMain);
+      activeWorktreeRoots.add(normCmpStr(matchedWt.root, isWindows));
+      nextPersistedBindings[mainNorm] = { root: normPathStr(matchedWt.root), mode: "auto" };
+    }
+  }
+
+  return {
+    activeBindings,
+    shadowedMainRoots,
+    activeWorktreeRoots,
+    nextPersistedBindings,
+  };
+}
+
 /**
  * Run an async worker across `items` with a bounded worker pool (avoiding lockstep chunk stalls)
  * while preserving input order and aborting launches immediately whenever `isStale()` turns true
@@ -1604,6 +2207,8 @@ export function selectSnapshotCandidateRepos(
     workspaceRoot = "",
     paneCwds = [],
     sessionRepos = [],
+    activeWorktreeRoots = null,
+    shadowedMainRoots = null,
     isWindows = false,
     smallWorkspaceCap = SMALL_WORKSPACE_REPO_CAP,
   } = {},
@@ -1616,6 +2221,12 @@ export function selectSnapshotCandidateRepos(
   const sessionRepoSet = new Set(
     (Array.isArray(sessionRepos) ? sessionRepos : []).map((r) => normCmpStr(r, isWindows)).filter(Boolean),
   );
+  const activeWtSet = new Set(
+    (activeWorktreeRoots ? Array.from(activeWorktreeRoots) : []).map((r) => normCmpStr(r, isWindows)).filter(Boolean),
+  );
+  const shadowedSet = new Set(
+    (shadowedMainRoots ? Array.from(shadowedMainRoots) : []).map((r) => normCmpStr(r, isWindows)).filter(Boolean),
+  );
   const cap = Number.isFinite(Number(smallWorkspaceCap)) && Number(smallWorkspaceCap) >= 0
     ? Math.trunc(Number(smallWorkspaceCap))
     : SMALL_WORKSPACE_REPO_CAP;
@@ -1624,7 +2235,8 @@ export function selectSnapshotCandidateRepos(
   let nonSiblingCount = 0;
   for (const s of list) {
     const cmpRoot = normCmpStr(s.root, isWindows);
-    if (cmpWs && cmpRoot === cmpWs) hasWorkspaceRootRepo = true;
+    if (shadowedSet.has(cmpRoot)) continue;
+    if ((cmpWs && cmpRoot === cmpWs) || activeWtSet.has(cmpRoot)) hasWorkspaceRootRepo = true;
     if (!s.isSibling) nonSiblingCount += 1;
   }
   const includeSmallWorkspaceChildren = Boolean(!hasWorkspaceRootRepo && nonSiblingCount > 0 && nonSiblingCount <= cap);
@@ -1638,16 +2250,18 @@ export function selectSnapshotCandidateRepos(
     const normRoot = normPathStr(s.root);
     const cmpRoot = normCmpStr(normRoot, isWindows);
     if (!cmpRoot || seen.has(cmpRoot)) continue;
+    if (shadowedSet.has(cmpRoot)) continue;
     seen.add(cmpRoot);
 
+    const inActiveWorktree = activeWtSet.has(cmpRoot);
     const inWorkspaceRoot = Boolean(cmpWs && cmpRoot === cmpWs);
     const inPaneCwd = normCwds.some((c) => isSameOrChildPath(c, normRoot, isWindows));
     const inSessionRepos = sessionRepoSet.has(cmpRoot);
     const inSmallContainer = Boolean(includeSmallWorkspaceChildren && !s.isSibling);
 
-    if (inWorkspaceRoot || inPaneCwd || inSessionRepos || inSmallContainer) {
+    if (inActiveWorktree || inWorkspaceRoot || inPaneCwd || inSessionRepos || inSmallContainer) {
       const hasKnownChanges = Boolean((Number(s.workingCount) || 0) > 0 || (Number(s.aheadCount) || 0) > 0);
-      const rank = inWorkspaceRoot
+      const rank = (inActiveWorktree || inWorkspaceRoot)
         ? 0
         : inPaneCwd
           ? 1

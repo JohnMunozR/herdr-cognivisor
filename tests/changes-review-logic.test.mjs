@@ -1,6 +1,8 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -9,6 +11,7 @@ import {
   diffRows,
   getDiffSyntaxPalette,
   diffSyntaxTokenColor,
+  normPathStr,
   normCmpStr,
   resolveDiffFileIconSpec,
   resolveDiffFileIcon,
@@ -18,6 +21,7 @@ import {
   isSameOrChildPath,
   isIgnoredWatchPath,
   hasRelevantWatchChange,
+  isRelevantWorktreeGitDirChange,
   parsePorcelainHeader,
   getParentDir,
   formatReviewTabTitle,
@@ -59,9 +63,17 @@ import {
   WINDOWS_REFRESH_WATCHDOG_MS,
   SMALL_WORKSPACE_REPO_CAP,
   MAX_SIBLING_HEAD_PROBES,
+  WORKTREE_MAIN_OVERRIDE,
   parseGitHeadBranch,
   resolveGitDirPath,
   readLocalGitHeadBranch,
+  resolveNormalizedPath,
+  parseWorktreeMainRepoFromGitDir,
+  inspectLocalGitWorktreeMeta,
+  readLocalLinkedWorktrees,
+  parseGitWorktreeListPorcelain,
+  extractWorktreeAddTargetsFromTranscript,
+  resolveSessionWorktreeBindings,
   runWithConcurrency,
   serviceMentionedInTranscript,
   selectSnapshotCandidateRepos,
@@ -2505,6 +2517,234 @@ describe("changes-review review-logic", () => {
     assert.equal(budgetedOut[1], "B");
     assert.equal(budgetedOut[2], undefined, "items past budgetMs must not launch");
     assert.equal(budgetedOut[3], undefined);
+  });
+
+  test("git worktree isolation: discovery, transcript detection, main-repo shadowing, and watch rules", async () => {
+    // 1. Cross-platform path resolution & gitdir main-repo parsing
+    assert.equal(
+      resolveNormalizedPath("/repos/ms-company", "../ms-company-BMB-4570"),
+      "/repos/ms-company-BMB-4570",
+    );
+    assert.equal(
+      resolveNormalizedPath("C:\\Dev\\Global66\\ms-company", "..\\ms-company-BMB-4570\\.git"),
+      "C:/Dev/Global66/ms-company-BMB-4570/.git",
+    );
+    const parsedStd = parseWorktreeMainRepoFromGitDir("C:/Dev/Global66/ms-company/.git/worktrees/ms-company-BMB-4570");
+    assert.deepEqual(parsedStd, {
+      isWorktree: true,
+      mainRepoRoot: "C:/Dev/Global66/ms-company",
+      worktreeName: "ms-company-BMB-4570",
+      worktreeGitDir: "C:/Dev/Global66/ms-company/.git/worktrees/ms-company-BMB-4570",
+    });
+    assert.equal(
+      parseWorktreeMainRepoFromGitDir("/repos/app/.git/modules/sub"),
+      null,
+      "submodules under .git/modules must not be treated as worktrees",
+    );
+
+    // 2. Zero-git local worktree inspection + discovery on real temp directories
+    const tmp = await mkdtemp(join(tmpdir(), "cognivisor-wt-"));
+    try {
+      const mainRoot = join(tmp, "ms-company");
+      const siblingWt = join(tmp, "ms-company-BMB-4570");
+      const nestedWt = join(mainRoot, ".worktrees", "feat-nested");
+      const staleWt = join(tmp, "ms-company-deleted");
+
+      await mkdir(join(mainRoot, ".git", "worktrees", "wt-sib"), { recursive: true });
+      await mkdir(join(mainRoot, ".git", "worktrees", "wt-nested"), { recursive: true });
+      await mkdir(join(mainRoot, ".git", "worktrees", "wt-stale"), { recursive: true });
+      await mkdir(siblingWt, { recursive: true });
+      await mkdir(nestedWt, { recursive: true });
+
+      await writeFile(join(mainRoot, ".git", "worktrees", "wt-sib", "gitdir"), `${siblingWt}/.git\n`, "utf8");
+      await writeFile(join(mainRoot, ".git", "worktrees", "wt-sib", "HEAD"), "ref: refs/heads/nmunoz/dev/BMB-4570\n", "utf8");
+      await writeFile(join(siblingWt, ".git"), `gitdir: ${mainRoot}/.git/worktrees/wt-sib\n`, "utf8");
+
+      await writeFile(join(mainRoot, ".git", "worktrees", "wt-nested", "gitdir"), "../../../.worktrees/feat-nested/.git\n", "utf8");
+      await writeFile(join(mainRoot, ".git", "worktrees", "wt-nested", "HEAD"), "ref: refs/heads/feat/nested\n", "utf8");
+      await writeFile(join(nestedWt, ".git"), "gitdir: ../../.git/worktrees/wt-nested\n", "utf8");
+
+      // Stale registration pointing to a directory that no longer exists
+      await writeFile(join(mainRoot, ".git", "worktrees", "wt-stale", "gitdir"), `${staleWt}/.git\n`, "utf8");
+
+      const mainMeta = await inspectLocalGitWorktreeMeta(mainRoot);
+      assert.equal(mainMeta.isWorktree, false);
+
+      const sibMeta = await inspectLocalGitWorktreeMeta(siblingWt);
+      assert.equal(sibMeta.isWorktree, true);
+      assert.equal(sibMeta.mainRepoRoot, normPathStr(mainRoot));
+
+      const nestedMeta = await inspectLocalGitWorktreeMeta(nestedWt);
+      assert.equal(nestedMeta.isWorktree, true);
+      assert.equal(nestedMeta.mainRepoRoot, normPathStr(mainRoot));
+
+      const discovered = await readLocalLinkedWorktrees(mainRoot);
+      assert.equal(discovered.length, 2, "stale/deleted worktrees must be filtered out");
+      const sibDisc = discovered.find((w) => w.worktreeName === "wt-sib");
+      const nestedDisc = discovered.find((w) => w.worktreeName === "wt-nested");
+      assert.equal(sibDisc?.root, normPathStr(siblingWt));
+      assert.equal(sibDisc?.branch, "nmunoz/dev/BMB-4570");
+      assert.equal(nestedDisc?.root, normPathStr(nestedWt));
+      assert.equal(nestedDisc?.branch, "feat/nested");
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+
+    // 3. SSH fallback parser (`git worktree list --porcelain`)
+    const porcelain = [
+      "worktree /srv/repos/ms-company",
+      "HEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "branch refs/heads/development",
+      "",
+      "worktree /srv/repos/ms-company-wt1",
+      "HEAD bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "branch refs/heads/feat/wt1",
+      "",
+      "worktree /srv/repos/ms-company-gone",
+      "HEAD cccccccccccccccccccccccccccccccccccccccc",
+      "prunable gitdir file points to non-existent location",
+    ].join("\n");
+    const parsedPorcelain = parseGitWorktreeListPorcelain(porcelain);
+    assert.equal(parsedPorcelain.mainRepoRoot, "/srv/repos/ms-company");
+    assert.equal(parsedPorcelain.worktrees.length, 1);
+    assert.equal(parsedPorcelain.worktrees[0].root, "/srv/repos/ms-company-wt1");
+    assert.equal(parsedPorcelain.worktrees[0].branch, "feat/wt1");
+
+    // 4. Transcript `git worktree add` extraction
+    const tr = [
+      "$ \x1b[32mgit worktree add -b nmunoz/dev/BMB-4570 ../ms-company-BMB-4570 origin/development\x1b[0m",
+      "Preparing worktree (new branch 'nmunoz/dev/BMB-4570')",
+      "$ git -C C:\\Dev\\Global66\\ms-company worktree add --track -B fix \".worktrees/hot fix\" origin/main && cd .worktrees",
+    ].join("\n");
+    const targets = extractWorktreeAddTargetsFromTranscript(tr);
+    assert.deepEqual(targets, [
+      { path: "../ms-company-BMB-4570", gitCwd: "" },
+      { path: ".worktrees/hot fix", gitCwd: "C:\\Dev\\Global66\\ms-company" },
+    ]);
+
+    // 5. resolveSessionWorktreeBindings: transcriptAdd binds worktree and shadows main repo
+    const mainWin = "C:/Dev/Global66/ms-company";
+    const wtWin = "C:/Dev/Global66/ms-company-BMB-4570";
+    const nestedWin = "C:/Dev/Global66/ms-company/.worktrees/feat-nested";
+    const wtMap = new Map([
+      [
+        mainWin.toLowerCase(),
+        [
+          { root: wtWin, name: "ms-company-BMB-4570", worktreeName: "wt-sib", mainRepoRoot: mainWin, branch: "nmunoz/dev/BMB-4570", createdAtMs: 5000 },
+          { root: nestedWin, name: "feat-nested", worktreeName: "wt-nested", mainRepoRoot: mainWin, branch: "feat/nested", createdAtMs: 1000 },
+        ],
+      ],
+    ]);
+
+    const resTranscript = resolveSessionWorktreeBindings({
+      workspaceRoot: "C:\\Dev\\Global66\\ms-company",
+      paneCwds: ["C:\\Dev\\Global66\\ms-company"],
+      transcript: "$ git worktree add -b nmunoz/dev/BMB-4570 ../ms-company-BMB-4570 origin/development",
+      linkedWorktreesByMain: wtMap,
+      isWindows: true,
+    });
+    assert.equal(resTranscript.shadowedMainRoots.has(mainWin.toLowerCase()), true, "main repo must be shadowed when worktree is active");
+    assert.equal(resTranscript.activeWorktreeRoots.has(wtWin.toLowerCase()), true);
+    assert.equal(resTranscript.activeBindings.get(mainWin.toLowerCase())?.source, "transcriptAdd");
+    assert.deepEqual(resTranscript.nextPersistedBindings[mainWin], { root: wtWin, mode: "auto" });
+
+    // 6. Nested worktree via paneCwd overrides main repo even though it's inside workspaceRoot
+    const resNestedCwd = resolveSessionWorktreeBindings({
+      workspaceRoot: mainWin,
+      paneCwds: ["C:\\Dev\\Global66\\ms-company\\.worktrees\\feat-nested\\src"],
+      transcript: "",
+      linkedWorktreesByMain: wtMap,
+      isWindows: true,
+    });
+    assert.equal(resNestedCwd.shadowedMainRoots.has(mainWin.toLowerCase()), true);
+    assert.equal(resNestedCwd.activeWorktreeRoots.has(nestedWin.toLowerCase()), true);
+    assert.equal(resNestedCwd.activeBindings.get(mainWin.toLowerCase())?.source, "paneCwd");
+
+    // 7. Persisted auto binding survives transcript scrollback and auto-clears if worktree is deleted
+    const resPersisted = resolveSessionWorktreeBindings({
+      workspaceRoot: mainWin,
+      paneCwds: [mainWin],
+      transcript: "",
+      linkedWorktreesByMain: wtMap,
+      persistedBindings: resTranscript.nextPersistedBindings,
+      isWindows: true,
+    });
+    assert.equal(resPersisted.shadowedMainRoots.has(mainWin.toLowerCase()), true);
+    assert.equal(resPersisted.activeWorktreeRoots.has(wtWin.toLowerCase()), true);
+    assert.equal(resPersisted.activeBindings.get(mainWin.toLowerCase())?.source, "persisted");
+
+    const resDeleted = resolveSessionWorktreeBindings({
+      workspaceRoot: mainWin,
+      paneCwds: [mainWin],
+      transcript: "",
+      linkedWorktreesByMain: new Map([[mainWin.toLowerCase(), [wtMap.get(mainWin.toLowerCase())[1]]]]),
+      persistedBindings: resTranscript.nextPersistedBindings,
+      isWindows: true,
+    });
+    assert.equal(resDeleted.shadowedMainRoots.size, 0, "deleted worktree binding must fall back to main repo");
+    assert.equal(Object.keys(resDeleted.nextPersistedBindings).length, 0);
+
+    // 8. Manual override to main repo suppresses auto-binding
+    const resManualMain = resolveSessionWorktreeBindings({
+      workspaceRoot: mainWin,
+      paneCwds: [nestedWin],
+      transcript: "$ git worktree add ../ms-company-BMB-4570",
+      linkedWorktreesByMain: wtMap,
+      persistedBindings: { [mainWin]: { root: WORKTREE_MAIN_OVERRIDE, mode: "manual" } },
+      isWindows: true,
+    });
+    assert.equal(resManualMain.shadowedMainRoots.size, 0);
+    assert.equal(resManualMain.activeWorktreeRoots.size, 0);
+    assert.deepEqual(resManualMain.nextPersistedBindings[mainWin], { root: WORKTREE_MAIN_OVERRIDE, mode: "manual" });
+
+    // 9. Workspace opened directly inside linked worktree always shadows its main repo
+    const resDirectWt = resolveSessionWorktreeBindings({
+      workspaceRoot: wtWin,
+      paneCwds: [wtWin],
+      workspaceWorktreeMeta: { isWorktree: true, mainRepoRoot: mainWin, worktreeName: "wt-sib", worktreeGitDir: `${mainWin}/.git/worktrees/wt-sib` },
+      isWindows: true,
+    });
+    assert.equal(resDirectWt.shadowedMainRoots.has(mainWin.toLowerCase()), true);
+    assert.equal(resDirectWt.activeWorktreeRoots.has(wtWin.toLowerCase()), true);
+
+    // 10. selectSnapshotCandidateRepos & collectActiveFeatureBranches enforce shadowing without affecting sibling microservices
+    const part = selectSnapshotCandidateRepos(
+      [
+        { id: ".", name: "ms-company", root: mainWin, isSibling: false },
+        { id: "../ms-company-BMB-4570", name: "ms-company-BMB-4570", root: wtWin, isSibling: true, isWorktree: true },
+        { id: "../ms-card", name: "ms-card", root: "C:/Dev/Global66/ms-card", isSibling: true, workingCount: 1 },
+      ],
+      {
+        workspaceRoot: mainWin,
+        sessionRepos: [mainWin, "C:/Dev/Global66/ms-card"],
+        activeWorktreeRoots: resTranscript.activeWorktreeRoots,
+        shadowedMainRoots: resTranscript.shadowedMainRoots,
+        isWindows: true,
+      },
+    );
+    assert.deepEqual(part.corePrimary.map((s) => s.name), ["ms-company-BMB-4570"]);
+    assert.deepEqual(part.secondaryPrimary.map((s) => s.name), ["ms-card"]);
+    assert.equal(part.primary.some((s) => s.name === "ms-company"), false, "shadowed main repo must be excluded from primary");
+    assert.equal(part.deferred.some((s) => s.name === "ms-company"), false, "shadowed main repo must be excluded from deferred");
+
+    const activeBranches = collectActiveFeatureBranches(
+      [
+        { service: { root: wtWin }, branch: "nmunoz/dev/BMB-4570" },
+        { service: { root: "C:/Dev/Global66/ms-card" }, branch: "unrelated/branch" },
+      ],
+      { workspaceRoot: mainWin, activeWorktreeRoots: resTranscript.activeWorktreeRoots, isWindows: true },
+    );
+    assert.equal(activeBranches.has("nmunoz/dev/BMB-4570"), true);
+    assert.equal(activeBranches.has("unrelated/branch"), false);
+
+    // 11. Watch rules allow `.git/worktrees/<name>` lifecycle/commit events while ignoring `.lock`
+    assert.equal(isIgnoredWatchPath("/repos/ms-company/.git/worktrees/wt-sib/gitdir", "/repos/ms-company"), false);
+    assert.equal(isIgnoredWatchPath("/repos/ms-company/.git/worktrees/wt-sib/HEAD", "/repos/ms-company"), false);
+    assert.equal(isIgnoredWatchPath("/repos/ms-company/.git/worktrees/wt-sib/index", "/repos/ms-company"), false);
+    assert.equal(isIgnoredWatchPath("/repos/ms-company/.git/worktrees/wt-sib/index.lock", "/repos/ms-company"), true);
+    assert.equal(isIgnoredWatchPath("/repos/ms-company/.git/worktrees/wt-sib/logs/HEAD", "/repos/ms-company"), true);
+    assert.equal(isRelevantWorktreeGitDirChange(["/repos/ms-company/.git/worktrees/wt-sib/HEAD"], "/repos/ms-company/.git/worktrees/wt-sib"), true);
+    assert.equal(isRelevantWorktreeGitDirChange(["/repos/ms-company/.git/worktrees/wt-sib/index.lock"], "/repos/ms-company/.git/worktrees/wt-sib"), false);
   });
 
   test("regression: cognivisor-tabs guards all shared() reads inside render and panel sync against NullException", () => {

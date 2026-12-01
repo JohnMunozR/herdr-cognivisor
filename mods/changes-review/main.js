@@ -19,6 +19,7 @@ import {
   isSupportedDirentList,
   direntIsDir,
   hasRelevantWatchChange,
+  isRelevantWorktreeGitDirChange,
   getParentDir,
   formatReviewTabTitle,
   getSessionNotesKey,
@@ -50,7 +51,12 @@ import {
   DEFAULT_REFRESH_WATCHDOG_MS,
   WINDOWS_REFRESH_WATCHDOG_MS,
   MAX_SIBLING_HEAD_PROBES,
+  WORKTREE_MAIN_OVERRIDE,
   readLocalGitHeadBranch,
+  inspectLocalGitWorktreeMeta,
+  readLocalLinkedWorktrees,
+  parseGitWorktreeListPorcelain,
+  resolveSessionWorktreeBindings,
   runWithConcurrency,
   selectSnapshotCandidateRepos,
   selectRelevantDeferredRepos,
@@ -173,7 +179,7 @@ function safeReadFlows() {
   }
 }
 
-function mergeSessionBaselineIntoFlow(tabId, baseline, sessionRepos = null, force = false, diskMtimeMs = 0) {
+function mergeSessionBaselineIntoFlow(tabId, baseline, sessionRepos = null, force = false, diskMtimeMs = 0, worktreeBindings = undefined) {
   if (!tabId) return;
   const normalized = normalizeSessionBaseline(baseline);
   if (!normalized) return;
@@ -187,6 +193,9 @@ function mergeSessionBaselineIntoFlow(tabId, baseline, sessionRepos = null, forc
   const prevRepos = Array.isArray(cur.sessionRepos) ? cur.sessionRepos.map((r) => normPathStr(r)) : [];
   const nextRepos = Array.isArray(sessionRepos) ? sessionRepos.map((r) => normPathStr(r)).filter(Boolean) : null;
   const reposChanged = Boolean(nextRepos && (prevRepos.length !== nextRepos.length || prevRepos.some((r, idx) => r !== nextRepos[idx])));
+  const prevBindingsJson = JSON.stringify(readPlainObject(cur.worktreeBindings));
+  const nextBindingsObj = worktreeBindings !== undefined ? readPlainObject(worktreeBindings) : undefined;
+  const bindingsChanged = Boolean(nextBindingsObj !== undefined && JSON.stringify(nextBindingsObj) !== prevBindingsJson);
   const nextRev = Number(normalized.rev) || 0;
   const metaChanged =
     force ||
@@ -195,18 +204,43 @@ function mergeSessionBaselineIntoFlow(tabId, baseline, sessionRepos = null, forc
     prunedCount ||
     cur.sessionStartedAt !== normalized.startedAt ||
     (Number(cur.baselineRev) || 0) !== nextRev;
-  if (!metaChanged && !reposChanged) return;
+  if (!metaChanged && !reposChanged && !bindingsChanged) return;
   flowsBusOomDetected = false;
+  const updatedEntry = {
+    ...cur,
+    sessionStartedAt: normalized.startedAt,
+    baselineRev: nextRev,
+    ...(nextRepos ? { sessionRepos: nextRepos } : {}),
+    updatedAt: Date.now(),
+  };
+  if (nextBindingsObj !== undefined) {
+    if (Object.keys(nextBindingsObj).length > 0) {
+      updatedEntry.worktreeBindings = nextBindingsObj;
+    } else {
+      delete updatedEntry.worktreeBindings;
+    }
+  }
   setShared("cognivisor.flows", {
     ...flows,
-    [tabId]: {
-      ...cur,
-      sessionStartedAt: normalized.startedAt,
-      baselineRev: nextRev,
-      ...(nextRepos ? { sessionRepos: nextRepos } : {}),
-      updatedAt: Date.now(),
-    },
+    [tabId]: updatedEntry,
   });
+}
+
+function persistFlowWorktreeBindings(tabId, nextBindings) {
+  if (!tabId) return;
+  const rawFlows = safeReadFlows();
+  const liveTabIds = getLiveTabIdsSet();
+  const flows = compactFlowsMap(rawFlows, liveTabIds);
+  const cur = flows[tabId] && typeof flows[tabId] === "object" ? flows[tabId] : {};
+  const cleanNext = readPlainObject(nextBindings);
+  if (JSON.stringify(readPlainObject(cur.worktreeBindings)) === JSON.stringify(cleanNext)) return;
+  const updated = { ...cur, updatedAt: Date.now() };
+  if (Object.keys(cleanNext).length > 0) {
+    updated.worktreeBindings = cleanNext;
+  } else {
+    delete updated.worktreeBindings;
+  }
+  setShared("cognivisor.flows", { ...flows, [tabId]: updated });
 }
 
 function getLiveTabIdsSet() {
@@ -851,6 +885,11 @@ export default class ChangesReview extends View {
     this.candidateCache = null;
     this.baseRefCache = new Map();
     this.cleanSnapshotCache = new Map();
+    this.workspaceWorktreeMainRoot = "";
+    this.workspaceWorktrees = [];
+    this.activeWorkspaceWorktree = null;
+    this.workspaceIsDirectWorktree = false;
+    this.worktreePickerOpen = false;
     this.activeRefreshCount = 0;
     this.lastTimeoutAt = 0;
     this.consecutiveTimeouts = 0;
@@ -1774,12 +1813,19 @@ export default class ChangesReview extends View {
     for (const s of targets) {
       if (!s?.root) continue;
       const norm = normPathStr(s.root);
-      if (norm && !desired.has(norm)) desired.set(norm, s.root);
+      if (norm && !desired.has(norm)) desired.set(norm, { rawRoot: s.root, isWorktreeGitDir: false });
+      if (s.worktreeGitDir) {
+        const normGit = normPathStr(s.worktreeGitDir);
+        if (normGit && !desired.has(normGit)) {
+          desired.set(normGit, { rawRoot: s.worktreeGitDir, isWorktreeGitDir: true });
+        }
+      }
     }
     for (const existingNorm of [...this.watchedRoots.keys()]) {
       if (!desired.has(existingNorm)) this.watchedRoots.delete(existingNorm);
     }
-    for (const [normRoot, rawRoot] of desired.entries()) {
+    for (const [normRoot, entry] of desired.entries()) {
+      const { rawRoot, isWorktreeGitDir } = entry;
       if (this.watchedRoots.has(normRoot)) continue;
       const token = Symbol(normRoot);
       this.watchedRoots.set(normRoot, token);
@@ -1789,7 +1835,10 @@ export default class ChangesReview extends View {
           try {
             const changed = await watchFolder(rawRoot);
             if (this.watchedRoots.get(normRoot) !== token || this.context !== ctx) break;
-            if (!hasRelevantWatchChange(changed, rawRoot)) continue;
+            const relevant = isWorktreeGitDir
+              ? isRelevantWorktreeGitDirChange(changed, rawRoot)
+              : hasRelevantWatchChange(changed, rawRoot);
+            if (!relevant) continue;
             if (!isChangesVisible()) {
               this.needsRefreshOnShow = true;
               continue;
@@ -1802,6 +1851,36 @@ export default class ChangesReview extends View {
         }
       });
     }
+  }
+
+  selectWorkspaceWorktree(targetRootOrMain, cx) {
+    const { sessionTabId } = getActiveSpaceAndTab();
+    const mainRoot = normPathStr(this.workspaceWorktreeMainRoot || this.workspaceRoot || "");
+    if (!sessionTabId || !mainRoot) return;
+    const flows = safeReadFlows();
+    const curFlow = readPlainObject(flows[sessionTabId]);
+    const nextBindings = { ...readPlainObject(curFlow.worktreeBindings) };
+    // Remove any case-variant key for the same mainRoot on Windows.
+    const cmpMain = normCmpStr(mainRoot, this.isWindows);
+    for (const k of Object.keys(nextBindings)) {
+      if (normCmpStr(k, this.isWindows) === cmpMain) delete nextBindings[k];
+    }
+    if (targetRootOrMain === null) {
+      // Reset to automatic worktree detection.
+    } else if (targetRootOrMain === WORKTREE_MAIN_OVERRIDE) {
+      nextBindings[mainRoot] = { root: WORKTREE_MAIN_OVERRIDE, mode: "manual" };
+    } else {
+      nextBindings[mainRoot] = { root: normPathStr(targetRootOrMain), mode: "manual" };
+    }
+    persistFlowWorktreeBindings(sessionTabId, nextBindings);
+    this.worktreePickerOpen = false;
+    this.candidateCache = null;
+    this.logger?.action("review.selectWorktree", {
+      mainRoot,
+      target: targetRootOrMain || "auto",
+    }, cx);
+    this.refresh(cx, { force: true });
+    cx?.notify();
   }
 
   toggleShowAllWorkingChanges(cx) {
@@ -1885,6 +1964,11 @@ export default class ChangesReview extends View {
       this.candidateCache = null;
       this.baseRefCache.clear();
       this.cleanSnapshotCache.clear();
+      this.workspaceWorktreeMainRoot = "";
+      this.workspaceWorktrees = [];
+      this.activeWorkspaceWorktree = null;
+      this.workspaceIsDirectWorktree = false;
+      this.worktreePickerOpen = false;
       this.lastTimeoutAt = 0;
       this.consecutiveTimeouts = 0;
       this.lastTranscriptScan = { ts: 0, sig: "", text: "" };
@@ -2083,11 +2167,202 @@ export default class ChangesReview extends View {
           : null;
         if (isStale()) return;
 
+        const SNAPSHOT_CONCURRENCY = 4;
+        const boundedExec = wrapBoundedExec(exec, {
+          timeoutMs: DEFAULT_GIT_EXEC_TIMEOUT_MS,
+          timer: cx?.timer || null,
+        });
+
+        // Discover Git linked worktrees (zero-git local `.git/worktrees` reads; single lock-free
+        // `git worktree list --porcelain` fallback over SSH) and resolve per-tab worktree isolation
+        // so a session working in a worktree NEVER mixes in edits made by another agent in the main repo.
+        this.refreshPhase = "worktree-detect";
+        let workspaceWorktreeMeta = { isWorktree: false, mainRepoRoot: normWs, worktreeName: "", worktreeGitDir: "" };
+        const linkedWorktreesByMain = new Map();
+        const addLinkedWorktreesForMain = (mainRoot, wtList) => {
+          const normMain = normPathStr(mainRoot);
+          const cmpMain = normCmpStr(normMain, isWindows);
+          if (!cmpMain || !Array.isArray(wtList) || wtList.length === 0) return;
+          const existing = linkedWorktreesByMain.get(cmpMain) || [];
+          const seenWt = new Set(existing.map((w) => normCmpStr(w.root, isWindows)));
+          for (const wt of wtList) {
+            const cmpWt = normCmpStr(wt?.root, isWindows);
+            if (!cmpWt || seenWt.has(cmpWt)) continue;
+            seenWt.add(cmpWt);
+            existing.push(wt);
+          }
+          if (existing.length > 0) linkedWorktreesByMain.set(cmpMain, existing);
+        };
+
+        if (!on) {
+          workspaceWorktreeMeta = await inspectLocalGitWorktreeMeta(workspaceRoot, fsPromises);
+          if (isStale()) return;
+          const mainRootsToScan = new Map();
+          const wsMainRoot = workspaceWorktreeMeta.isWorktree ? workspaceWorktreeMeta.mainRepoRoot : normWs;
+          if (wsMainRoot) mainRootsToScan.set(normCmpStr(wsMainRoot, isWindows), wsMainRoot);
+          for (const svc of candidateServices) {
+            if (!svc?.root || svc.isSibling) continue;
+            const normSvcRoot = normPathStr(svc.root);
+            const cmpSvcRoot = normCmpStr(normSvcRoot, isWindows);
+            if (cmpSvcRoot && !mainRootsToScan.has(cmpSvcRoot)) {
+              mainRootsToScan.set(cmpSvcRoot, normSvcRoot);
+            }
+          }
+          const scanList = Array.from(mainRootsToScan.values());
+          const wtResults = await Promise.all(
+            scanList.map((mainRoot) => readLocalLinkedWorktrees(mainRoot, fsPromises).catch(() => [])),
+          );
+          if (isStale()) return;
+          for (let i = 0; i < scanList.length; i += 1) {
+            addLinkedWorktreesForMain(scanList[i], wtResults[i]);
+          }
+        } else {
+          const wtListRes = await boundedExec("git", [...READ, "worktree", "list", "--porcelain"], {
+            cwd: workspaceRoot,
+            on,
+            timeout: Math.min(DEFAULT_GIT_EXEC_TIMEOUT_MS, 5_000),
+          }).catch(() => null);
+          if (isStale()) return;
+          if (wtListRes?.code === 0 && wtListRes.stdout) {
+            const parsedWt = parseGitWorktreeListPorcelain(wtListRes.stdout);
+            if (parsedWt.mainRepoRoot) {
+              const cmpMain = normCmpStr(parsedWt.mainRepoRoot, isWindows);
+              if (cmpMain && cmpMain !== cmpWs) {
+                const selfEntry = parsedWt.worktrees.find((w) => normCmpStr(w.root, isWindows) === cmpWs);
+                workspaceWorktreeMeta = {
+                  isWorktree: true,
+                  mainRepoRoot: parsedWt.mainRepoRoot,
+                  worktreeName: selfEntry?.name || (normWs.split("/").filter(Boolean).pop() || ""),
+                  worktreeGitDir: "",
+                };
+              }
+              addLinkedWorktreesForMain(parsedWt.mainRepoRoot, parsedWt.worktrees);
+            }
+          }
+        }
+
+        // Inject discovered linked worktrees into `candidateServices` (including nested `.worktrees/*`
+        // or external worktrees) and enrich existing candidates with worktree metadata.
+        const candidateByCmpRoot = new Map();
+        for (const svc of candidateServices) {
+          if (!svc?.root) continue;
+          candidateByCmpRoot.set(normCmpStr(svc.root, isWindows), svc);
+        }
+        if (workspaceWorktreeMeta.isWorktree) {
+          const wsCand = candidateByCmpRoot.get(cmpWs);
+          if (wsCand) {
+            wsCand.isWorktree = true;
+            wsCand.mainRepoRoot = workspaceWorktreeMeta.mainRepoRoot;
+            wsCand.worktreeGitDir = workspaceWorktreeMeta.worktreeGitDir || "";
+            wsCand.worktreeName = workspaceWorktreeMeta.worktreeName || wsCand.name;
+          }
+        }
+        for (const wtList of linkedWorktreesByMain.values()) {
+          for (const wt of wtList) {
+            const cmpWt = normCmpStr(wt.root, isWindows);
+            if (!cmpWt) continue;
+            const existingCand = candidateByCmpRoot.get(cmpWt);
+            if (existingCand) {
+              existingCand.isWorktree = true;
+              existingCand.mainRepoRoot = wt.mainRepoRoot;
+              existingCand.worktreeGitDir = wt.worktreeGitDir || "";
+              existingCand.worktreeName = wt.worktreeName || existingCand.name;
+              if (!existingCand.branch && wt.branch) existingCand.branch = wt.branch;
+            } else {
+              const isInsideWs = isSameOrChildPath(wt.root, normWs, isWindows);
+              const relPath = isInsideWs && cmpWt !== cmpWs ? wt.root.slice(normWs.length + 1) : "";
+              const wtService = {
+                id: relPath || `../${wt.name}`,
+                name: wt.name,
+                relPath,
+                root: wt.root,
+                isSibling: !isInsideWs,
+                isWorktree: true,
+                mainRepoRoot: wt.mainRepoRoot,
+                worktreeGitDir: wt.worktreeGitDir || "",
+                worktreeName: wt.worktreeName || wt.name,
+                branch: wt.branch || "",
+              };
+              candidateServices.push(wtService);
+              candidateByCmpRoot.set(cmpWt, wtService);
+            }
+          }
+        }
+
+        const persistedWorktreeBindings = readPlainObject(tabFlowObj?.worktreeBindings);
+        let worktreeTranscript = "";
+        if (linkedWorktreesByMain.size > 0 && !workspaceWorktreeMeta.isWorktree && tabTermAddrs.length > 0) {
+          // Only read session transcript for worktree detection when needed (skip if already
+          // resolved by manual override or active pane cwd).
+          const normCwdsForCheck = tabPaneCwds.map((c) => normPathStr(c)).filter(Boolean);
+          let needTranscriptForWorktree = false;
+          for (const [cmpMain, wtList] of linkedWorktreesByMain.entries()) {
+            const manualHit = Object.entries(persistedWorktreeBindings).some(
+              ([k, v]) => normCmpStr(k, isWindows) === cmpMain && v?.mode === "manual",
+            );
+            if (manualHit) continue;
+            const cwdHit = wtList.some((w) => normCwdsForCheck.some((c) => isSameOrChildPath(c, w.root, isWindows)));
+            if (!cwdHit) {
+              needTranscriptForWorktree = true;
+              break;
+            }
+          }
+          if (needTranscriptForWorktree) {
+            worktreeTranscript = await ensureSessionTranscript("worktree-detect");
+            if (isStale()) return;
+          }
+        }
+
+        const worktreeSessionStartedAt = Number(
+          preloadedBaseline?.baseline?.startedAt ||
+          tabFlowObj?.sessionStartedAt ||
+          tabFlowObj?.createdAt ||
+          0,
+        );
+        const worktreeResolution = resolveSessionWorktreeBindings({
+          workspaceRoot,
+          paneCwds: tabPaneCwds,
+          transcript: worktreeTranscript,
+          linkedWorktreesByMain,
+          workspaceWorktreeMeta,
+          persistedBindings: persistedWorktreeBindings,
+          sessionStartedAt: worktreeSessionStartedAt,
+          isWindows,
+        });
+        const {
+          activeBindings: activeWorktreeBindings,
+          shadowedMainRoots,
+          activeWorktreeRoots,
+          nextPersistedBindings,
+        } = worktreeResolution;
+
+        const wsMainRootNorm = normPathStr(workspaceWorktreeMeta.isWorktree ? workspaceWorktreeMeta.mainRepoRoot : normWs);
+        const wsMainCmp = normCmpStr(wsMainRootNorm, isWindows);
+        const wsLinkedWorktrees = linkedWorktreesByMain.get(wsMainCmp) || [];
+        const wsActiveBinding = activeWorktreeBindings.get(wsMainCmp) || null;
+        this.workspaceWorktreeMainRoot = wsMainRootNorm;
+        this.workspaceWorktrees = wsLinkedWorktrees.map((w) => ({ ...w }));
+        this.workspaceIsDirectWorktree = Boolean(workspaceWorktreeMeta.isWorktree);
+        this.activeWorkspaceWorktree = wsActiveBinding
+          ? {
+              root: wsActiveBinding.worktree.root,
+              name: wsActiveBinding.worktree.name,
+              branch: wsActiveBinding.worktree.branch || "",
+              mainRepoRoot: wsActiveBinding.mainRepoRoot,
+              source: wsActiveBinding.source,
+              mode: wsActiveBinding.mode,
+            }
+          : null;
+        if (this.workspaceWorktrees.length === 0) {
+          this.worktreePickerOpen = false;
+        }
+
         // Two-phase targeted snapshotting with wave budgets:
-        // Phase 1a (`corePrimary`) snapshots active workspaceRoot + active tab paneCwds first.
+        // Phase 1a (`corePrimary`) snapshots active worktrees, workspaceRoot, and active tab paneCwds first.
         // Phase 1b (`secondaryPrimary`) snapshots restored sessionRepos (dirty/ahead first) and
         // small container repos within the remaining time budget so bloated sessionRepos never
         // starve the active workspace or trigger an all-or-nothing watchdog wipe.
+        // Main repositories shadowed by an active session worktree are excluded completely.
         const {
           corePrimary,
           secondaryPrimary,
@@ -2098,15 +2373,12 @@ export default class ChangesReview extends View {
             workspaceRoot,
             paneCwds: tabPaneCwds,
             sessionRepos: prevSessionReposList,
+            activeWorktreeRoots,
+            shadowedMainRoots,
             isWindows,
           },
         );
 
-        const SNAPSHOT_CONCURRENCY = 4;
-        const boundedExec = wrapBoundedExec(exec, {
-          timeoutMs: DEFAULT_GIT_EXEC_TIMEOUT_MS,
-          timer: cx?.timer || null,
-        });
         const snapshotService = (service) => {
           const baselineRepo = findBaselineRepoEntry(preloadedBaseline?.baseline?.repos, service?.root, isWindows);
           return loadServiceSessionSnapshot(service, on, {
@@ -2160,6 +2432,7 @@ export default class ChangesReview extends View {
           const primaryActiveBranches = collectActiveFeatureBranches(primaryResults, {
             workspaceRoot,
             paneCwds: tabPaneCwds,
+            activeWorktreeRoots,
             isWindows,
           });
           let probeTranscript = "";
@@ -2251,6 +2524,7 @@ export default class ChangesReview extends View {
         const activeFeatureBranches = collectActiveFeatureBranches(serviceResults, {
           workspaceRoot,
           paneCwds: tabPaneCwds,
+          activeWorktreeRoots,
           isWindows,
         });
 
@@ -2269,9 +2543,9 @@ export default class ChangesReview extends View {
           for (const res of serviceResults) {
             const normRoot = normPathStr(res.service?.root);
             const cmpRoot = normCmpStr(normRoot, isWindows);
-            if (!normRoot || res.error) continue;
+            if (!normRoot || res.error || shadowedMainRoots.has(cmpRoot)) continue;
             const inPaneCwd = normPaneCwds.some((c) => isSameOrChildPath(c, normRoot, isWindows));
-            const inWorkspaceRoot = Boolean(cmpWs && cmpRoot === cmpWs);
+            const inWorkspaceRoot = Boolean((cmpWs && cmpRoot === cmpWs) || activeWorktreeRoots.has(cmpRoot));
             const sameFeatureBranch = isMatchingFeatureBranch(res.branch || res.service?.branch, activeFeatureBranches);
             if (prevSessionRepos.has(cmpRoot) || inPaneCwd || inWorkspaceRoot || sameFeatureBranch) continue;
             const bRepo = findBaselineRepoEntry(sessionBaseline.repos, normRoot, isWindows);
@@ -2290,17 +2564,18 @@ export default class ChangesReview extends View {
           }
 
           for (const res of serviceResults) {
-            if (res.error) {
+            const normRoot = normPathStr(res.service?.root);
+            const cmpRoot = normCmpStr(normRoot, isWindows);
+            if (res.error || (cmpRoot && shadowedMainRoots.has(cmpRoot))) {
               res.touched = false;
               continue;
             }
-            const normRoot = normPathStr(res.service?.root);
-            const cmpRoot = normCmpStr(normRoot, isWindows);
             let baselineRepo = findBaselineRepoEntry(sessionBaseline.repos, normRoot, isWindows);
             const rawUnifiedFiles = Array.isArray(res.files) ? res.files : [];
             const rawWorkingFiles = Array.isArray(res.workingFiles) ? res.workingFiles : [];
+            const inActiveWorktree = Boolean(cmpRoot && activeWorktreeRoots.has(cmpRoot));
             const inPaneCwd = Boolean(normRoot && normPaneCwds.some((c) => isSameOrChildPath(c, normRoot, isWindows)));
-            const inWorkspaceRoot = Boolean(cmpRoot && cmpWs && cmpRoot === cmpWs);
+            const inWorkspaceRoot = Boolean((cmpRoot && cmpWs && cmpRoot === cmpWs) || inActiveWorktree);
             const sameFeatureBranch = isMatchingFeatureBranch(res.branch || res.service?.branch, activeFeatureBranches);
             const inSessionRepos = Boolean(cmpRoot && prevSessionRepos.has(cmpRoot));
             const matchedTranscript = repoMatchesTranscript(res.service, rawUnifiedFiles, sessionTranscript);
@@ -2327,6 +2602,7 @@ export default class ChangesReview extends View {
               visibleWorkingFiles = workingPart.visible;
             } else {
               const isAttributed = Boolean(
+                inActiveWorktree ||
                 inPaneCwd ||
                 inWorkspaceRoot ||
                 sameFeatureBranch ||
@@ -2364,7 +2640,7 @@ export default class ChangesReview extends View {
               changedFileMatchesTranscript: changedFileMatchedTranscript,
             });
 
-            if (hasActivity || !res.service?.isSibling) {
+            if (hasActivity || !res.service?.isSibling || inActiveWorktree) {
               totalHiddenPreExisting += hiddenCount;
             }
 
@@ -2381,7 +2657,7 @@ export default class ChangesReview extends View {
               res.service.workingCount = dirtyPaths.length;
               res.service.unifiedCount = displayFiles.length;
             }
-            const showForPreExistingRecovery = Boolean(this.showAllWorkingChanges && !res.service?.isSibling && hiddenCount > 0);
+            const showForPreExistingRecovery = Boolean(this.showAllWorkingChanges && (!res.service?.isSibling || inActiveWorktree) && hiddenCount > 0);
             res.touched = Boolean((hasActivity || showForPreExistingRecovery) && displayFiles.length > 0);
           }
 
@@ -2391,11 +2667,15 @@ export default class ChangesReview extends View {
             .sort((a, b) => String(a.service?.name || "").localeCompare(String(b.service?.name || "")));
 
           const nextSessionRepoSet = new Set(
-            touchedResults.map((r) => normPathStr(r.service?.root)).filter(Boolean),
+            touchedResults
+              .map((r) => normPathStr(r.service?.root))
+              .filter((r) => Boolean(r) && !shadowedMainRoots.has(normCmpStr(r, isWindows))),
           );
           for (const deferredSvc of budgetDeferredSecondary) {
             const normDeferred = normPathStr(deferredSvc?.root);
-            if (normDeferred) nextSessionRepoSet.add(normDeferred);
+            if (normDeferred && !shadowedMainRoots.has(normCmpStr(normDeferred, isWindows))) {
+              nextSessionRepoSet.add(normDeferred);
+            }
           }
           const sessionRepos = Array.from(nextSessionRepoSet);
           const appHomeDir = getSafeAppHome();
@@ -2419,14 +2699,16 @@ export default class ChangesReview extends View {
             diskMtime = await getDiskBaselineMtimeMs(appHomeDir, sessionTabId);
             if (isStale()) return;
           }
-          mergeSessionBaselineIntoFlow(sessionTabId, sessionBaseline, sessionRepos, false, diskMtime);
+          mergeSessionBaselineIntoFlow(sessionTabId, sessionBaseline, sessionRepos, false, diskMtime, nextPersistedBindings);
         } else {
           // No terminal session tab resolved yet: still surface non-sibling workspace repository diffs
-          // plus any sibling repository checked out on the exact same non-base feature branch.
+          // plus active worktrees and any sibling repository checked out on the exact same non-base feature branch.
           this.hiddenPreExistingCount = 0;
           for (const res of serviceResults) {
+            const cmpRoot = normCmpStr(res.service?.root, isWindows);
+            const inActiveWorktree = Boolean(cmpRoot && activeWorktreeRoots.has(cmpRoot));
             const sameFeatureBranch = isMatchingFeatureBranch(res.branch || res.service?.branch, activeFeatureBranches);
-            if (res.error || (res.service?.isSibling && !sameFeatureBranch)) {
+            if (res.error || (cmpRoot && shadowedMainRoots.has(cmpRoot)) || (res.service?.isSibling && !sameFeatureBranch && !inActiveWorktree)) {
               res.touched = false;
               continue;
             }
@@ -2452,7 +2734,7 @@ export default class ChangesReview extends View {
 
         this.workspaceRoot = workspaceRoot;
         this.services = services;
-        this.root = services[0]?.root || workspaceRoot;
+        this.root = services[0]?.root || this.activeWorkspaceWorktree?.root || workspaceRoot;
 
         // Only publish cognivisor.services when sessionTabId is resolved (never wipe bus on null tab).
         if (sessionTabId) {
@@ -2554,7 +2836,9 @@ export default class ChangesReview extends View {
             this.panelNote = `Loaded ${snapshottedPrimary.length} of ${corePrimary.length + secondaryPrimary.length} session repos (${budgetDeferredSecondary.length} deferred by git budget). Click Reload to inspect remaining.`;
           }
         }
-        const primarySnap = serviceResults.find((r) => normCmpStr(r.service?.root, isWindows) === cmpWs) || null;
+        const primarySnap = serviceResults.find((r) => activeWorktreeRoots.has(normCmpStr(r.service?.root, isWindows)))
+          || serviceResults.find((r) => normCmpStr(r.service?.root, isWindows) === cmpWs)
+          || null;
         const refreshSummarySig = `${candidateServices.length}|${snapshottedServices.length}|${touchedResults.length}|${this.files.length}|${this.hiddenPreExistingCount}|${erroredServiceIds.size}|${Boolean(sessionTabId)}|${primarySnap?.baseRef || ""}|${primarySnap?.baseSource || ""}`;
         if (refreshSummarySig !== this.lastRefreshSummarySig) {
           this.lastRefreshSummarySig = refreshSummarySig;
@@ -4338,6 +4622,12 @@ export default class ChangesReview extends View {
       })
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
+          if (this.worktreePickerOpen) {
+            this.worktreePickerOpen = false;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+          }
           if (this.typingCommit) {
             this.typingCommit = false;
             this.handle.focus();
@@ -4355,6 +4645,177 @@ export default class ChangesReview extends View {
           .child(div().flex_none().text_size(10.5).text_color(add).child(`+${addCount}`))
           .child(div().flex_none().text_size(10.5).text_color(del).child(`−${delCount}`))
       )
+
+      // Contextual Git worktree isolation scope bar (rendered ONLY when linked worktrees exist)
+      .when(this.workspaceWorktrees.length > 0 || this.workspaceIsDirectWorktree, (el) => {
+        const activeWt = this.activeWorkspaceWorktree;
+        const wtList = this.workspaceWorktrees || [];
+        const mainName = normPathStr(this.workspaceWorktreeMainRoot || this.workspaceRoot || "").split("/").filter(Boolean).pop() || "main";
+        const accentColor = t.accent || t.foreground;
+        const isIsolated = Boolean(activeWt);
+        const scopeLabel = isIsolated
+          ? `${activeWt.name}${activeWt.branch ? ` · ${activeWt.branch}` : ""}`
+          : `Main repo (${mainName})`;
+        const scopeTooltip = isIsolated
+          ? `Reviewing linked worktree ${activeWt.root}. Main repo ${mainName} is isolated so edits from other agents will not mix into this review.`
+          : `Reviewing main repository ${mainName}. ${wtList.length} linked ${wtList.length === 1 ? "worktree" : "worktrees"} detected.`;
+
+        const singleWt = !this.workspaceIsDirectWorktree && wtList.length === 1 ? wtList[0] : null;
+        const multiWt = !this.workspaceIsDirectWorktree && wtList.length > 1;
+
+        return el.child(
+          v_flex()
+            .id("worktree-scope-bar")
+            .flex_none()
+            .border_b(1)
+            .border_color(t.border)
+            .bg(t.raised)
+            .child(
+              h_flex()
+                .min_h(26)
+                .px(10)
+                .py(3)
+                .gap(5)
+                .items_center()
+                .child(
+                  div()
+                    .flex_none()
+                    .px(5)
+                    .py(0.5)
+                    .rounded(4)
+                    .border_1()
+                    .border_color(isIsolated ? hexWithAlpha(accentColor, "77") : t.border)
+                    .bg(isIsolated ? hexWithAlpha(accentColor, "22") : t.background)
+                    .text_size(9.5)
+                    .font_semibold()
+                    .text_color(isIsolated ? accentColor : t.muted)
+                    .child(isIsolated ? "Worktree" : "Main"),
+                )
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .text_size(10.5)
+                    .text_color(isIsolated ? t.foreground : t.muted)
+                    .tooltip(scopeTooltip)
+                    .child(scopeLabel),
+                )
+                .when(Boolean(singleWt), (row) => row.child(
+                  div()
+                    .id("worktree-toggle-btn")
+                    .flex_none()
+                    .px(6)
+                    .py(1)
+                    .rounded(4)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.background)
+                    .text_size(10)
+                    .font_medium()
+                    .text_color(t.foreground)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip(isIsolated ? `Switch review back to main repo (${mainName})` : `Isolate review to worktree ${singleWt.name}`)
+                    .on_click((_e, cx) => this.selectWorkspaceWorktree(isIsolated ? WORKTREE_MAIN_OVERRIDE : singleWt.root, cx))
+                    .child(isIsolated ? "Main repo" : `Use ${singleWt.name}`),
+                ))
+                .when(multiWt, (row) => row.child(
+                  div()
+                    .id("worktree-picker-btn")
+                    .flex_none()
+                    .px(6)
+                    .py(1)
+                    .rounded(4)
+                    .border_1()
+                    .border_color(this.worktreePickerOpen ? accentColor : t.border)
+                    .bg(t.background)
+                    .text_size(10)
+                    .font_medium()
+                    .text_color(this.worktreePickerOpen ? accentColor : t.foreground)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip("Choose which worktree (or main repo) this tab reviews")
+                    .on_click((_e, cx) => {
+                      this.worktreePickerOpen = !this.worktreePickerOpen;
+                      cx.notify();
+                    })
+                    .child(this.worktreePickerOpen ? "Close" : `Switch (${wtList.length})`),
+                )),
+            )
+            .when(multiWt && this.worktreePickerOpen, (box) => {
+              const activeCmp = activeWt ? normCmpStr(activeWt.root, this.isWindows) : "";
+              const wsMainCmpNow = normCmpStr(this.workspaceWorktreeMainRoot, this.isWindows);
+              const isManualOverride = Boolean(
+                activeWt?.mode === "manual" ||
+                (!activeWt && Object.entries(readPlainObject(flow?.worktreeBindings)).some(
+                  ([k, v]) => normCmpStr(k, this.isWindows) === wsMainCmpNow && v?.mode === "manual",
+                )),
+              );
+              return box.child(
+                v_flex()
+                  .id("worktree-picker-list")
+                  .px(8)
+                  .pb(6)
+                  .pt(3)
+                  .gap(2)
+                  .border_t(1)
+                  .border_color(t.border)
+                  .bg(t.chrome)
+                  .children(
+                    wtList.map((wt, idx) => {
+                      const isSel = Boolean(activeCmp && normCmpStr(wt.root, this.isWindows) === activeCmp);
+                      return h_flex()
+                        .id(`worktree-opt-${idx}`)
+                        .h(24)
+                        .px(7)
+                        .gap(6)
+                        .items_center()
+                        .rounded(4)
+                        .cursor_pointer()
+                        .when(isSel, (r) => r.bg(t.selected))
+                        .hover((s) => s.bg(isSel ? t.selected : t.hover))
+                        .on_click((_e, cx) => this.selectWorkspaceWorktree(wt.root, cx))
+                        .child(div().w(12).flex_none().text_size(10).text_color(isSel ? accentColor : t.muted).child(isSel ? "✓" : ""))
+                        .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.foreground).child(wt.name))
+                        .when(Boolean(wt.branch), (r) => r.child(
+                          div().flex_none().max_w(130).truncate().text_size(10).text_color(t.muted).child(wt.branch),
+                        ));
+                    }),
+                  )
+                  .child(
+                    h_flex()
+                      .id("worktree-opt-main")
+                      .h(24)
+                      .px(7)
+                      .gap(6)
+                      .items_center()
+                      .rounded(4)
+                      .cursor_pointer()
+                      .when(!activeWt, (r) => r.bg(t.selected))
+                      .hover((s) => s.bg(!activeWt ? t.selected : t.hover))
+                      .on_click((_e, cx) => this.selectWorkspaceWorktree(WORKTREE_MAIN_OVERRIDE, cx))
+                      .child(div().w(12).flex_none().text_size(10).text_color(!activeWt ? accentColor : t.muted).child(!activeWt ? "✓" : ""))
+                      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(`Main repo (${mainName})`)),
+                  )
+                  .when(isManualOverride, (listEl) => listEl.child(
+                    h_flex()
+                      .id("worktree-opt-auto")
+                      .h(22)
+                      .px(7)
+                      .gap(6)
+                      .items_center()
+                      .rounded(4)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover))
+                      .on_click((_e, cx) => this.selectWorkspaceWorktree(null, cx))
+                      .child(div().w(12).flex_none())
+                      .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.muted).child("Reset to auto-detect")),
+                  )),
+              );
+            }),
+        );
+      })
 
       // Pre-existing hidden files banner + toggle + baseline reset
       .when(this.hiddenPreExistingCount > 0 || this.showAllWorkingChanges, (el) => {
