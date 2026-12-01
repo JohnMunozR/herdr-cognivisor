@@ -223,6 +223,7 @@ export class OverlayController {
     this.lastMouseX = 0;
     this.lastMouseY = 0;
 
+    this.inputFocused = true;
     this.input = InputState.new({ placeholder: "Search everywhere by name or text (Tab to switch)..." });
     this.input.on("change", (_e, cx) => {
       this.query = this.input.value();
@@ -240,6 +241,18 @@ export class OverlayController {
     this.input.on("submit", (_e, cx) => {
       const items = this.searchResults();
       if (items[this.at]) this.selectResult(items[this.at], cx);
+    });
+    this.input.on("focus", (_e, cx) => {
+      if (!this.inputFocused) {
+        this.inputFocused = true;
+        cx.notify();
+      }
+    });
+    this.input.on("blur", (_e, cx) => {
+      if (this.inputFocused) {
+        this.inputFocused = false;
+        cx.notify();
+      }
     });
 
     this.input.focus();
@@ -1485,9 +1498,10 @@ export class OverlayController {
     if (!item) {
       return v_flex()
         .w(previewW)
-        .h(listH + 46)
-        .rounded(8)
-        .border_1()
+        .h(listH)
+        .flex_none()
+        .rounded(0)
+        .border_l(1)
         .border_color(t.border)
         .bg(t.background)
         .justify_center()
@@ -1503,7 +1517,8 @@ export class OverlayController {
     const ext = getSyntaxExt(item.path);
 
     const LINE_H = 21;
-    const VISIBLE_ROWS = Math.max(5, Math.floor((listH - 6) / LINE_H));
+    const PREVIEW_HEADER_H = 28;
+    const VISIBLE_ROWS = Math.max(4, Math.floor((listH - PREVIEW_HEADER_H - 8) / LINE_H));
 
     if (isDirItem) {
       const dirTotal = this.previewDirEntries.length;
@@ -1534,42 +1549,43 @@ export class OverlayController {
 
       return v_flex()
         .w(previewW)
-        .h(listH + 46)
+        .h(listH)
         .flex_none()
-        .rounded(8)
-        .border_1()
+        .rounded(0)
+        .border_l(1)
         .border_color(t.border)
         .bg(t.background)
         .overflow_hidden()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(
           h_flex()
-            .h(34)
+            .h(PREVIEW_HEADER_H)
             .flex_none()
             .px(10)
-            .gap(7)
+            .gap(6)
             .items_center()
             .border_b(1)
             .border_color(t.border)
-            .bg(t.raised)
-            .child(svg("mods/files-search/folder.svg").size(13).flex_none().text_color(t.ansi4))
-            .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`${fileName}/`))
+            .bg(t.chrome)
+            .child(svg("mods/files-search/folder.svg").size(12.5).flex_none().text_color(t.ansi4))
+            .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child(`${fileName}/`))
             .when(Boolean(dirPath), el =>
-              el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dirPath))
+              el.child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(dirPath))
             )
             .when(!dirPath, el => el.child(div().flex_1()))
             .when(dirTotal > 0, el =>
-              el.child(div().text_size(11).text_color(t.dim).child(`${dirTotal} item${dirTotal === 1 ? "" : "s"}`))
+              el.child(div().flex_none().text_size(10).font_semibold().text_color(t.muted).child(`${dirTotal} ${dirTotal === 1 ? "ITEM" : "ITEMS"}`))
             )
             .child(
               div()
-                .px(7)
-                .py(1.5)
+                .flex_none()
+                .px(5)
+                .py(1)
                 .rounded(4)
-                .bg(t.background)
+                .bg(t.raised)
                 .border_1()
                 .border_color(t.border)
-                .text_size(11)
+                .text_size(10)
                 .text_color(t.dim)
                 .cursor_pointer()
                 .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -1581,6 +1597,7 @@ export class OverlayController {
           v_flex()
             .flex_1()
             .min_h(0)
+            .bg(t.background)
             .overflow_hidden()
             .when(this.previewLoading && dirTotal === 0, el =>
               el.child(div().p(20).text_center().text_size(12).text_color(t.dim).child("Loading folder…"))
@@ -1612,7 +1629,7 @@ export class OverlayController {
 
     if (!showRenderedMd) {
       const previewCols = computeWrapColumns({
-        viewportWidth: previewW,
+        viewportWidth: Math.max(120, previewW - 1),
         gutterWidth: 53,
         rightPadding: 20,
         fontSize: 11.5,
@@ -1720,69 +1737,73 @@ export class OverlayController {
 
     return v_flex()
       .w(previewW)
-      .h(listH + 46)
+      .h(listH)
       .flex_none()
-      .rounded(8)
-      .border_1()
+      .rounded(0)
+      .border_l(1)
       .border_color(t.border)
       .bg(t.background)
       .overflow_hidden()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      // Preview Header
+      // Flush Preview Header
       .child(
         h_flex()
-          .h(34)
+          .h(PREVIEW_HEADER_H)
           .flex_none()
           .px(10)
-          .gap(7)
+          .gap(6)
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .bg(t.raised)
+          .bg(t.chrome)
           .child((() => {
             const previewIcon = resolveFileIcon(item.path, t);
-            return svg(previewIcon.path).size(13).flex_none().text_color(previewIcon.color);
+            return svg(previewIcon.path).size(12.5).flex_none().text_color(previewIcon.color);
           })())
-          .child(div().text_size(12).font_semibold().text_color(t.foreground).child(fileName))
+          .child(div().text_size(11.5).font_semibold().text_color(t.foreground).child(fileName))
           .when(Boolean(dirPath), el =>
-            el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dirPath))
+            el.child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(dirPath))
           )
           .when(!dirPath, el => el.child(div().flex_1()))
           .when(Boolean(targetLine), el =>
             el.child(
               div()
-                .px(6)
+                .flex_none()
+                .px(5)
                 .py(1)
                 .rounded(4)
                 .bg(t.selected)
                 .border_1()
                 .border_color(t.accent)
-                .text_size(11)
+                .text_size(10)
                 .font_family(monoFont)
                 .font_semibold()
                 .text_color(t.ansi3)
-                .child(`line ${targetLine}`)
+                .child(`LN ${targetLine}`)
             )
           )
           .when(!targetLine && this.previewLines.length > 0, el =>
             el.child(
               div()
-                .text_size(11)
-                .text_color(t.dim)
-                .child(`${this.previewLines.length}${this.previewHasMore ? "+" : ""} lines`)
+                .flex_none()
+                .text_size(10)
+                .font_semibold()
+                .text_color(t.muted)
+                .child(`${this.previewLines.length}${this.previewHasMore ? "+" : ""} LINES`)
             )
           )
           .when(!showRenderedMd && Boolean(this.previewLoadingMore), el =>
             el.child(
               div()
+                .flex_none()
                 .px(5)
                 .py(1)
                 .rounded(3)
                 .bg(t.selected)
-                .text_size(10.5)
-                .font_medium()
+                .text_size(10)
+                .font_semibold()
                 .text_color(t.ansi4)
-                .child("loading more…")
+                .child("LOADING…")
             )
           )
           .when(isMd && !this.previewError, el =>
@@ -1792,8 +1813,8 @@ export class OverlayController {
                 active: Boolean(this.previewMarkdownRendered),
                 compact: true,
                 disabled: Boolean(this.previewLoading && this.previewLines.length === 0),
-                height: 22,
-                px: 7,
+                height: 20,
+                px: 6,
                 rounded: 4,
                 icon: "mods/files-search/icons/file-types/markdown.svg",
                 t,
@@ -1803,13 +1824,14 @@ export class OverlayController {
           )
           .child(
             div()
-              .px(7)
-              .py(1.5)
+              .flex_none()
+              .px(5)
+              .py(1)
               .rounded(4)
-              .bg(t.background)
+              .bg(t.raised)
               .border_1()
               .border_color(t.border)
-              .text_size(11)
+              .text_size(10)
               .text_color(t.dim)
               .cursor_pointer()
               .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -1817,12 +1839,13 @@ export class OverlayController {
               .child("Open ↵")
           )
       )
-      // Preview Body
+      // Full-bleed Preview Body
       .child(
         v_flex()
           .relative()
           .flex_1()
           .min_h(0)
+          .bg(t.background)
           .overflow_hidden()
           .when(showRenderedMd, el => el.child(this.renderPreviewMarkdown(t, item)))
           .when(!showRenderedMd && this.previewLoading && this.previewLines.length === 0, el =>
@@ -1855,8 +1878,7 @@ export class OverlayController {
                   .size_full()
                   .min_w(0)
                   .overflow_hidden()
-                  .pt(4)
-                  .pb(12)
+                  .py(4)
                   .children(visibleLines)
               )
           )
@@ -1914,6 +1936,9 @@ export class OverlayController {
     }
 
     // Dynamic width & height calculation with minimum and maximum bounds
+    const HEADER_H = 32;
+    const INPUT_H = 36;
+    const FOOTER_H = 24;
     const defaultW = this.showPreview ? 1050 : 680;
     const minW = this.showPreview ? 860 : 540;
     const minH = 220;
@@ -1925,22 +1950,21 @@ export class OverlayController {
 
     let listH = this.customListHeight || LIST_H;
     listH = Math.max(minH, Math.min(maxH, listH));
+    const overlayH = HEADER_H + INPUT_H + listH + FOOTER_H + 2;
 
-    const availableContentW = winW - 36;
-    let leftW = 644;
+    const availableContentW = winW - 2;
+    let leftW = availableContentW;
     let previewW = 520;
     if (this.showPreview) {
-      const remainingW = Math.max(300, availableContentW - 12);
-      const minLeft = Math.min(360, Math.floor(remainingW * 0.44));
-      leftW = Math.max(minLeft, Math.min(620, Math.round(remainingW * 0.44)));
-      previewW = Math.max(240, remainingW - leftW);
-    } else {
-      leftW = availableContentW;
+      const minLeft = Math.min(340, Math.floor(availableContentW * 0.42));
+      leftW = Math.max(minLeft, Math.min(580, Math.round(availableContentW * 0.42)));
+      previewW = Math.max(240, availableContentW - leftW);
     }
 
     const total = results.length * ROW_H;
     const fixed = total > listH;
     this.maxScroll = Math.max(0, total - listH);
+    const pageStep = Math.max(1, Math.floor(listH / ROW_H));
 
     const selRow = this.at * ROW_H;
     if (selRow < this.scroll) this.scroll = selRow;
@@ -1950,7 +1974,7 @@ export class OverlayController {
     const place = (el, start, end) =>
       fixed
         ? el.absolute().left(0).right(0).top(start - this.scroll).bottom(listH - (end - this.scroll))
-        : el.flex_none().h(end - start);
+        : el.relative().w_full().flex_none().h(end - start);
 
     const visible = (start, end) => !fixed || (end > this.scroll && start < this.scroll + listH);
 
@@ -1987,15 +2011,18 @@ export class OverlayController {
       list.push(
         place(h_flex(), rowStart, rowEnd)
           .id(`search-row-${i}`)
-          .mx(6)
           .px(10)
-          .gap(9)
+          .gap(8)
           .items_center()
-          .rounded(7)
+          .rounded(0)
           .cursor_pointer()
-          .text_size(12.5)
-          .when(on, el => el.bg(t.selected))
-          .hover(s => s.bg(t.hover))
+          .text_size(12)
+          .when(on, el =>
+            el
+              .bg(t.selected)
+              .child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.accent))
+          )
+          .when(!on, el => el.hover(s => s.bg(t.hover)))
           .on_click((_e, cx) => {
             if (this.showPreview && i !== this.at) {
               this.at = i;
@@ -2036,7 +2063,7 @@ export class OverlayController {
                   )
                   .child(div().min_w(0).child(this.renderHighlightedTitle(t, isDir ? `${item.name}/` : item.name, item.hits, on)))
               )
-              .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(item.path.includes("/") ? item.path : (isDir ? "folder" : "")))
+              .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(item.path.includes("/") ? item.path : (isDir ? "folder" : "")))
           )
           .when(isText, el =>
             el
@@ -2069,6 +2096,71 @@ export class OverlayController {
       );
     });
 
+    const renderModeTab = (tabId, label) => {
+      const active = this.tab === tabId;
+      return h_flex()
+        .id(`files-search-tab-${tabId}`)
+        .h_full()
+        .flex_none()
+        .px(12)
+        .rounded(0)
+        .border_r(1)
+        .border_color(t.border)
+        .relative()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(11.5)
+        .when(active, el =>
+          el
+            .bg(t.raised)
+            .text_color(t.foreground)
+            .font_medium()
+            .child(div().absolute().top(0).left(0).right(0).h(1.5).bg(t.accent))
+        )
+        .when(!active, el =>
+          el
+            .bg(t.chrome)
+            .text_color(t.muted)
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+        )
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => this.setTab(tabId, cx))
+        .child(label);
+    };
+
+    const renderFooterHint = (keyText, labelText) =>
+      h_flex()
+        .flex_none()
+        .gap(4)
+        .items_center()
+        .child(
+          div()
+            .h(16)
+            .px(4)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(3)
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .text_size(9.5)
+            .text_color(t.muted)
+            .child(keyText)
+        )
+        .child(div().text_size(10).text_color(t.dim).child(labelText));
+
+    const isBusy = Boolean(this.isSearchingText || this.isSearchingFiles || this.isIndexingFiles);
+    const statusBadgeText = this.isSearchingText
+      ? "Searching text…"
+      : this.isSearchingFiles
+        ? "Searching files…"
+        : this.isIndexingFiles
+          ? "Indexing…"
+          : `${results.length} ${results.length === 1 ? "result" : "results"}`;
+    const hasCustomSize = this.customWidth !== null || this.customListHeight !== null;
+
     return div()
       .id("files-search-overlay-root")
       .relative()
@@ -2092,14 +2184,16 @@ export class OverlayController {
           .track_focus(this.handle)
           .relative()
           .w(winW)
+          .h(overlayH)
           .min_h(0)
-          .p(18)
-          .gap(10)
-          .rounded(10)
+          .p(0)
+          .gap(0)
+          .rounded(4)
+          .bg(t.background)
           .border_1()
           .border_color(t.border)
-          .bg(t.popover)
           .shadow_lg()
+          .overflow_hidden()
           .on_mouse_up("left", (_e, cx) => this.handleResizeEnd(cx))
           .on_mouse_down("left", (e, _cx) => {
             if (e?.bounds) this._overlayContainerBounds = e.bounds;
@@ -2168,10 +2262,10 @@ export class OverlayController {
           this.at = Math.max(this.at - 1, 0);
           if (this.showPreview && results[this.at]) this.updatePreview(results[this.at], cx, false);
         } else if (k === "pagedown") {
-          this.at = Math.min(this.at + SHOWN, results.length - 1);
+          this.at = Math.min(this.at + pageStep, results.length - 1);
           if (this.showPreview && results[this.at]) this.updatePreview(results[this.at], cx, false);
         } else if (k === "pageup") {
-          this.at = Math.max(this.at - SHOWN, 0);
+          this.at = Math.max(this.at - pageStep, 0);
           if (this.showPreview && results[this.at]) this.updatePreview(results[this.at], cx, false);
         } else if ((e.alt && k === "p") || (e.control && k === "p")) {
           this.showPreview = !this.showPreview;
@@ -2198,165 +2292,188 @@ export class OverlayController {
         cx.stop_propagation();
         cx.notify();
       })
-      // Header: IntelliJ style segmented tabs (All | Files | Text) & Draggable Title Bar
+      // Zone 1: Flush Top Header Bar (SEARCH label, architectural flat tabs, Preview toggle, Close)
       .child(
         h_flex()
-          .h(30)
+          .id("files-search-header")
+          .h(HEADER_H)
+          .w_full()
           .flex_none()
-          .gap(6)
+          .bg(t.chrome)
+          .border_b(1)
+          .border_color(t.border)
+          .px(0)
+          .gap(0)
           .items_center()
           .cursor_grab()
           .child(
             h_flex()
-              .gap(2)
-              .p(2)
-              .rounded(6)
-              .bg(t.raised)
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .h_full()
+              .flex_none()
+              .px(10)
+              .items_center()
+              .border_r(1)
+              .border_color(t.border)
               .child(
                 div()
-                  .px(9)
-                  .py(2)
-                  .rounded(4)
-                  .cursor_pointer()
-                  .text_size(11.5)
-                  .font_medium()
-                  .when(this.tab === "all", el => el.bg(t.background).text_color(t.foreground))
-                  .when(this.tab !== "all", el => el.text_color(t.muted).hover(s => s.text_color(t.foreground)))
-                  .on_click((_e, cx) => this.setTab("all", cx))
-                  .child("All")
-              )
-              .child(
-                div()
-                  .px(9)
-                  .py(2)
-                  .rounded(4)
-                  .cursor_pointer()
-                  .text_size(11.5)
-                  .font_medium()
-                  .when(this.tab === "files", el => el.bg(t.background).text_color(t.foreground))
-                  .when(this.tab !== "files", el => el.text_color(t.muted).hover(s => s.text_color(t.foreground)))
-                  .on_click((_e, cx) => this.setTab("files", cx))
-                  .child("Files")
-              )
-              .child(
-                div()
-                  .px(9)
-                  .py(2)
-                  .rounded(4)
-                  .cursor_pointer()
-                  .text_size(11.5)
-                  .font_medium()
-                  .when(this.tab === "text", el => el.bg(t.background).text_color(t.foreground))
-                  .when(this.tab !== "text", el => el.text_color(t.muted).hover(s => s.text_color(t.foreground)))
-                  .on_click((_e, cx) => this.setTab("text", cx))
-                  .child("Text")
+                  .text_size(10.5)
+                  .font_semibold()
+                  .text_color(t.muted)
+                  .child("SEARCH")
               )
           )
-          .child(div().flex_1())
-          .when(this.isSearchingFiles || this.isSearchingText || this.isIndexingFiles, el =>
-            el.child(
-              div()
-                .text_size(11)
-                .text_color(t.dim)
-                .child(this.isSearchingText ? "Searching text…" : this.isSearchingFiles ? "Searching files…" : "Indexing…")
-            )
-          )
-          // Preview Toggle Button
+          .child(renderModeTab("all", "All"))
+          .child(renderModeTab("files", "Files"))
+          .child(renderModeTab("text", "Text"))
+          .child(div().flex_1().h_full())
           .child(
             h_flex()
-              .id("files-search-preview-toggle")
+              .flex_none()
+              .px(8)
               .gap(5)
               .items_center()
-              .px(8)
-              .h(24)
-              .rounded(5)
-              .cursor_pointer()
-              .border_1()
-              .border_color(this.showPreview ? t.accent : t.border)
-              .bg(this.showPreview ? t.selected : t.raised)
-              .text_color(this.showPreview ? t.foreground : t.muted)
-              .hover(s => s.text_color(t.foreground))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => {
-                this.showPreview = !this.showPreview;
-                setShared("files-search.preview", this.showPreview);
-                if (this.showPreview && results[this.at]) {
-                  this.updatePreview(results[this.at], cx, true);
-                }
-                cx.notify();
-              })
-              .child(svg("mods/files-search/preview.svg").size(12))
-              .child(div().text_size(11).font_medium().child("Preview"))
-          )
-          .child(
-            h_flex()
-              .gap(4)
-              .items_center()
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .child(div().text_size(11).text_color(t.dim).child("Tab to switch"))
+              .child(
+                h_flex()
+                  .id("files-search-preview-toggle")
+                  .h(22)
+                  .px(7)
+                  .gap(4)
+                  .flex_none()
+                  .items_center()
+                  .rounded(4)
+                  .cursor_pointer()
+                  .text_size(11)
+                  .font_medium()
+                  .border_1()
+                  .when(this.showPreview, el =>
+                    el
+                      .bg(t.selected)
+                      .text_color(t.foreground)
+                      .border_color(t.border)
+                  )
+                  .when(!this.showPreview, el =>
+                    el
+                      .bg(t.chrome)
+                      .text_color(t.muted)
+                      .border_color(t.chrome)
+                      .hover(s => s.bg(t.hover).text_color(t.foreground))
+                  )
+                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                  .on_click((_e, cx) => {
+                    this.showPreview = !this.showPreview;
+                    setShared("files-search.preview", this.showPreview);
+                    if (this.showPreview && results[this.at]) {
+                      this.updatePreview(results[this.at], cx, true);
+                    }
+                    cx.notify();
+                  })
+                  .child(svg("mods/files-search/preview.svg").size(11.5).flex_none())
+                  .child("Preview")
+              )
               .child(
                 div()
-                  .px(5)
+                  .id("files-search-close-btn")
+                  .size(22)
+                  .flex_none()
+                  .flex()
+                  .items_center()
+                  .justify_center()
                   .rounded(4)
-                  .border_1()
-                  .border_color(t.border)
-                  .bg(t.raised)
-                  .text_size(11)
-                  .text_color(t.dim)
-                  .child("⇥")
+                  .cursor_pointer()
+                  .text_size(13)
+                  .text_color(t.muted)
+                  .hover(s => s.bg(t.hover).text_color(t.foreground))
+                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                  .on_click(() => this.closeOverlay())
+                  .child("×")
               )
           )
       )
-      // Content body: left column (Input + Results) and right column (Preview pane when enabled)
+      // Zone 2: Flush Full-Width Search Input Strip
       .child(
         h_flex()
-          .gap(12)
-          .items_start()
-          // Left column
+          .id("files-search-input-strip")
+          .h(INPUT_H)
+          .w_full()
+          .flex_none()
+          .bg(t.background)
+          .border_b(1)
+          .border_color(this.inputFocused ? t.accent : t.border)
+          .px(10)
+          .gap(8)
+          .items_center()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(svg("mods/files-search/search.svg").size(13).flex_none().text_color(t.muted))
+          .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
+          .child(
+            div()
+              .id("files-search-mode-kbd")
+              .h(18)
+              .px(5)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .bg(t.raised)
+              .border_1()
+              .border_color(t.border)
+              .text_size(10)
+              .text_color(t.dim)
+              .cursor_pointer()
+              .hover(s => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => this.cycleTab(1, cx))
+              .child("⇥")
+          )
+          .child(
+            div()
+              .id("files-search-esc-kbd")
+              .h(18)
+              .px(5)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .bg(t.raised)
+              .border_1()
+              .border_color(t.border)
+              .text_size(10)
+              .text_color(t.dim)
+              .cursor_pointer()
+              .hover(s => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click(() => this.closeOverlay())
+              .child("Esc")
+          )
+      )
+      // Zone 3: Flush Edge-to-Edge Split Body (Left Results Pane + Right Preview Pane)
+      .child(
+        h_flex()
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .gap(0)
+          .items_stretch()
+          // Left Results Pane
           .child(
             v_flex()
               .w(leftW)
+              .h_full()
               .flex_none()
-              .gap(10)
-              .child(
-                // Search Input
-                h_flex()
-                  .h(36)
-                  .flex_none()
-                  .px(10)
-                  .gap(10)
-                  .items_center()
-                  .rounded(9)
-                  .border_1()
-                  .border_color(t.accent)
-                  .bg(t.background)
-                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                  .child(svg("mods/files-search/search.svg").size(15).text_color(t.dim))
-                  .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
-                  .child(
-                    div()
-                      .px(5)
-                      .rounded(4)
-                      .border_1()
-                      .border_color(t.border)
-                      .bg(t.raised)
-                      .text_size(11)
-                      .text_color(t.dim)
-                      .cursor_pointer()
-                      .hover(s => s.text_color(t.foreground))
-                      .on_click(() => this.closeOverlay())
-                      .child("Esc")
-                  )
-              )
+              .min_h(0)
+              .p(0)
+              .bg(t.chrome)
+              .overflow_hidden()
               .child(
                 results.length
                   ? div()
                       .id("search-rows")
                       .relative()
-                      .mb(4)
+                      .size_full()
+                      .overflow_hidden()
                       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                      .when(fixed, el => el.h(listH).overflow_hidden())
                       .on_scroll_wheel((e, cx) => {
                         if (!shouldAllowUnderlyingScroll({ hasDisambiguationPopover: Boolean(this.previewDisambig) })) return;
                         this.scroll = Math.max(0, Math.min(this.scroll - e.delta.y, this.maxScroll));
@@ -2365,11 +2482,12 @@ export class OverlayController {
                         if (this.showPreview && results[this.at]) this.updatePreview(results[this.at], cx, false);
                         cx.notify();
                       })
-                      .children(fixed ? list : [v_flex().children(list)])
+                      .children(fixed ? list : [v_flex().w_full().children(list)])
                   : div()
-                      .px(16)
+                      .size_full()
+                      .px(14)
                       .py(16)
-                      .text_size(12.5)
+                      .text_size(12)
                       .text_color(t.dim)
                       .child(
                         this.query.trim()
@@ -2384,99 +2502,126 @@ export class OverlayController {
                       )
               )
           )
-          // Right column: Preview pane
+          // Right Preview Pane
           .when(this.showPreview, el =>
             el.child(this.renderPreviewPane(t, results[this.at], cx, listH, previewW))
           )
       )
-      // Bottom-right discrete size bar with [-] [+] [ ▢ ] and Grip handle
+      // Zone 4: Flush Slim Bottom Footer Bar (Key hints, result status, compact resize controls)
       .child(
         h_flex()
-          .id("files-search-size-bar")
-          .absolute()
-          .right(8)
-          .bottom(6)
-          .h(22)
-          .px(4)
-          .gap(3)
-          .items_center()
-          .rounded(5)
-          .bg(t.raised)
-          .border_1()
+          .id("files-search-footer")
+          .h(FOOTER_H)
+          .w_full()
+          .flex_none()
+          .bg(t.chrome)
+          .border_t(1)
           .border_color(t.border)
+          .px(8)
+          .gap(6)
+          .items_center()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          // Shrink [-]
+          .child(renderFooterHint("↑↓", "Navigate"))
+          .child(renderFooterHint("↵", "Open"))
+          .child(renderFooterHint("⇥", "Mode"))
+          .child(renderFooterHint("Esc", "Close"))
+          .child(div().w(1).h(12).flex_none().bg(t.border))
           .child(
             div()
-              .id("btn-resize-minus")
-              .size(16)
-              .rounded(3)
-              .cursor_pointer()
-              .flex()
-              .items_center()
-              .justify_center()
-              .text_color(t.dim)
-              .hover(s => s.bg(t.hover).text_color(t.foreground))
-              .on_click((_e, cx) => this.adjustWindowSize(-120, -50, cx))
-              .child(svg("mods/files-search/minus.svg").size(9))
+              .min_w(0)
+              .truncate()
+              .text_size(10)
+              .text_color(isBusy ? t.muted : t.dim)
+              .child(statusBadgeText)
           )
-          // Enlarge [+]
+          // Right: compact resize controls (−, +, reset/expand, drag grip)
           .child(
-            div()
-              .id("btn-resize-plus")
-              .size(16)
-              .rounded(3)
-              .cursor_pointer()
-              .flex()
+            h_flex()
+              .id("files-search-size-bar")
+              .ml_auto()
+              .flex_none()
+              .gap(3)
               .items_center()
-              .justify_center()
-              .text_color(t.dim)
-              .hover(s => s.bg(t.hover).text_color(t.foreground))
-              .on_click((_e, cx) => this.adjustWindowSize(120, 50, cx))
-              .child(svg("mods/files-search/plus.svg").size(9))
-          )
-          // Maximize / Restore [ ▢ ]
-          .child(
-            div()
-              .id("btn-resize-max")
-              .size(16)
-              .rounded(3)
-              .cursor_pointer()
-              .flex()
-              .items_center()
-              .justify_center()
-              .text_color(t.dim)
-              .hover(s => s.bg(t.hover).text_color(t.foreground))
-              .on_click((_e, cx) => {
-                const isExpanded = Boolean(this.customWidth && this.customWidth >= 1350);
-                if (isExpanded) {
-                  this.customWidth = this.showPreview ? 1050 : 680;
-                  this.customListHeight = LIST_H;
-                } else {
-                  this.customWidth = this.showPreview ? 1420 : 920;
-                  this.customListHeight = 520;
-                }
-                setShared("files-search.customSize", { w: this.customWidth, h: this.customListHeight });
-                cx.notify();
-              })
-              .child(svg(this.customWidth && this.customWidth >= 1350 ? "mods/files-search/restore.svg" : "mods/files-search/maximize.svg").size(10))
-          )
-          // Subtle separator
-          .child(div().w(1).h(12).bg(t.border))
-          // Corner Grip Handle
-          .child(
-            div()
-              .id("resize-corner-grip")
-              .size(18)
-              .rounded(3)
-              .cursor_nwse_resize()
-              .flex()
-              .items_center()
-              .justify_center()
-              .text_color(this.resizing ? t.accent : t.dim)
-              .hover(s => s.text_color(t.foreground))
-              .on_mouse_down("left", (e, cx) => this.startResize(e, defaultW, cx))
-              .child(svg("mods/files-search/grip.svg").size(10))
+              .child(
+                div()
+                  .id("btn-resize-minus")
+                  .h(18)
+                  .px(5)
+                  .rounded(4)
+                  .bg(t.raised)
+                  .border_1()
+                  .border_color(t.border)
+                  .cursor_pointer()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(t.muted)
+                  .hover(s => s.bg(t.hover).text_color(t.foreground))
+                  .on_click((_e, cx) => this.adjustWindowSize(-120, -50, cx))
+                  .child(svg("mods/files-search/minus.svg").size(9))
+              )
+              .child(
+                div()
+                  .id("btn-resize-plus")
+                  .h(18)
+                  .px(5)
+                  .rounded(4)
+                  .bg(t.raised)
+                  .border_1()
+                  .border_color(t.border)
+                  .cursor_pointer()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(t.muted)
+                  .hover(s => s.bg(t.hover).text_color(t.foreground))
+                  .on_click((_e, cx) => this.adjustWindowSize(120, 50, cx))
+                  .child(svg("mods/files-search/plus.svg").size(9))
+              )
+              .child(
+                div()
+                  .id("btn-resize-max")
+                  .h(18)
+                  .px(5)
+                  .rounded(4)
+                  .bg(t.raised)
+                  .border_1()
+                  .border_color(t.border)
+                  .cursor_pointer()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(t.muted)
+                  .hover(s => s.bg(t.hover).text_color(t.foreground))
+                  .on_click((_e, cx) => {
+                    if (hasCustomSize) {
+                      this.customWidth = null;
+                      this.customListHeight = null;
+                      setShared("files-search.customSize", null);
+                    } else {
+                      this.customWidth = this.showPreview ? 1420 : 920;
+                      this.customListHeight = 520;
+                      setShared("files-search.customSize", { w: this.customWidth, h: this.customListHeight });
+                    }
+                    cx.notify();
+                  })
+                  .child(svg(hasCustomSize ? "mods/files-search/restore.svg" : "mods/files-search/maximize.svg").size(9.5))
+              )
+              .child(
+                div()
+                  .id("resize-corner-grip")
+                  .h(18)
+                  .px(4)
+                  .rounded(4)
+                  .cursor_nwse_resize()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(this.resizing ? t.accent : t.dim)
+                  .hover(s => s.bg(t.hover).text_color(t.foreground))
+                  .on_mouse_down("left", (e, cx) => this.startResize(e, defaultW, cx))
+                  .child(svg("mods/files-search/grip.svg").size(10))
+              )
           )
       )
       .when(Boolean(this.previewDisambig), el =>
@@ -2492,13 +2637,13 @@ export class OverlayController {
             scrollHandle: this.previewNavDropdownScroll,
             anchorRect: this.previewDisambig?.anchorRect || null,
             containerWidth: Number(this._overlayContainerBounds?.width) || winW,
-            containerHeight: Number(this._overlayContainerBounds?.height) || (listH + 148),
+            containerHeight: Number(this._overlayContainerBounds?.height) || overlayH,
             minWidth: 300,
             maxWidth: 460,
-            maxHeight: Math.max(200, listH - 20),
-            marginX: 14,
-            marginTop: 14,
-            marginBottom: 14,
+            maxHeight: Math.max(160, listH - 16),
+            marginX: 12,
+            marginTop: HEADER_H + INPUT_H + 8,
+            marginBottom: FOOTER_H + 8,
             onSelectCandidate: (cand, pickCx) =>
               this.openPreviewDisambigCandidate(cand, this.previewDisambig?.origin, pickCx),
             onClose: closeCx => {

@@ -624,7 +624,7 @@ export function renderNavDisambiguationPopover({
     mode: disambig.mode || "",
     count: items.length,
   });
-  const headerHeight = 32;
+  const headerHeight = 28;
   const safeContainerW = Number.isFinite(Number(containerWidth)) && Number(containerWidth) > 0 ? Number(containerWidth) : 520;
   const safeContainerH = Number.isFinite(Number(containerHeight)) && Number(containerHeight) > 0 ? Number(containerHeight) : 420;
   const effectiveMinW = Math.min(minWidth, Math.max(180, safeContainerW - marginX * 2));
@@ -657,15 +657,24 @@ export function renderNavDisambiguationPopover({
     alignOffsetX: 12,
   });
 
+  const handleClose = (e, cx) => {
+    if (typeof onClose !== "function") return;
+    if (onClose.length >= 2) {
+      onClose(e, cx);
+    } else {
+      onClose(cx);
+    }
+  };
+
   const themeObj = t || {};
   const headerEl = h_flex()
     .h(headerHeight)
     .w_full()
     .flex_none()
-    .px(10)
-    .gap(8)
+    .px(8)
+    .gap(6)
     .items_center()
-    .bg(themeObj.raised || themeObj.chrome || themeObj.background)
+    .bg(themeObj.chrome || themeObj.raised || themeObj.background)
     .border_b(1)
     .border_color(themeObj.border)
     .child(div().w(6).h(6).rounded_full().flex_none().bg(themeObj.accent || themeObj.foreground))
@@ -674,10 +683,23 @@ export function renderNavDisambiguationPopover({
         .flex_1()
         .min_w(0)
         .truncate()
-        .text_size(11.5)
+        .text_size(10.5)
         .font_semibold()
-        .text_color(themeObj.foreground)
-        .child(headerMeta.title)
+        .text_color(themeObj.muted || themeObj.foreground)
+        .child(String(headerMeta.title || "").toUpperCase())
+    )
+    .child(
+      div()
+        .flex_none()
+        .px(5)
+        .py(0.5)
+        .rounded(4)
+        .bg(themeObj.raised || themeObj.background)
+        .border_1()
+        .border_color(themeObj.border)
+        .text_size(10)
+        .text_color(themeObj.dim || themeObj.muted)
+        .child(headerMeta.countText)
     )
     .child(
       div()
@@ -685,17 +707,19 @@ export function renderNavDisambiguationPopover({
         .px(5)
         .py(1)
         .rounded(4)
-        .bg(themeObj.background)
-        .text_size(10)
-        .text_color(themeObj.muted || themeObj.dim)
-        .child(headerMeta.countText)
-    )
-    .child(
-      div()
-        .flex_none()
+        .bg(themeObj.raised || themeObj.background)
+        .border_1()
+        .border_color(themeObj.border)
         .text_size(10)
         .text_color(themeObj.dim)
-        .child(headerMeta.hintText)
+        .cursor_pointer()
+        .hover((s) => s.bg(themeObj.hover).text_color(themeObj.foreground))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((e, cx) => {
+          cx.stop_propagation();
+          handleClose(e, cx);
+        })
+        .child("Esc")
     );
 
   return renderDropdownPopover({
@@ -717,6 +741,6 @@ export function renderNavDisambiguationPopover({
     scrollHandle,
     monoFont,
     t,
-    onClose,
+    onClose: handleClose,
   });
 }

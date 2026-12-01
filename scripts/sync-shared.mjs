@@ -93,6 +93,8 @@ const SHARED_TARGETS = [
       "mods/git-history/diagnostics-logic.js",
       "mods/cognivisor-tabs/diagnostics-logic.js",
       "mods/cognivisor-status/diagnostics-logic.js",
+      "mods/cognivisor-sidebar/diagnostics-logic.js",
+      "mods/cognivisor-modals/diagnostics-logic.js",
     ],
   },
   {
@@ -103,6 +105,8 @@ const SHARED_TARGETS = [
       "mods/git-history/diagnostics.js",
       "mods/cognivisor-tabs/diagnostics.js",
       "mods/cognivisor-status/diagnostics.js",
+      "mods/cognivisor-sidebar/diagnostics.js",
+      "mods/cognivisor-modals/diagnostics.js",
     ],
   },
 ];

@@ -567,8 +567,9 @@ export class ViewerController {
   }
 
   scheduleViewerResizeReflow(width, height, cx) {
-    const w = Math.floor(Number(width) || 0);
-    const h = Math.floor(Number(height) || 0);
+    const zoom = Math.max(0.25, Number(settings()?.zoom) || 1);
+    const w = Math.floor((Number(width) || 0) / zoom);
+    const h = Math.floor((Number(height) || 0) / zoom);
     if (w <= 0) return;
     if (Math.abs(w - (this.viewerViewportWidth || 0)) <= 4 && Math.abs(h - (this.viewerViewportHeight || 0)) <= 4) {
       return;
@@ -1379,9 +1380,11 @@ export class ViewerController {
       .size_full()
       .min_h(0)
       .min_w(0)
+      .rounded(0)
+      .overflow_hidden()
       .bg(t.background)
       .text_color(t.foreground)
-      .text_size(13)
+      .text_size(12.5)
       .on_mouse_down("left", (e, mouseCx) => {
         if (e?.bounds) this._viewerContainerBounds = e.bounds;
         if (e?.local_position) this._viewerLastPointer = e.local_position;
@@ -1471,20 +1474,21 @@ export class ViewerController {
       })
       .child(
         h_flex()
-          .h(40)
+          .h(34)
           .flex_none()
-          .px(14)
-          .gap(8)
+          .px(10)
+          .gap(6)
           .items_center()
+          .bg(t.chrome)
           .border_b(1)
           .border_color(t.border)
-          .child(svg(fileIcon.path).size(14).flex_none().text_color(fileIcon.color))
+          .child(svg(fileIcon.path).size(13).flex_none().text_color(fileIcon.color))
           .when(Boolean(this.viewerServiceName), el =>
             el.child(
               div()
                 .flex_none()
                 .px(5)
-                .py(1)
+                .py(0.5)
                 .rounded(4)
                 .bg(t.raised)
                 .border_1()
@@ -1508,7 +1512,7 @@ export class ViewerController {
                   .when(!parentDir, el => el.flex_1())
                   .truncate()
                   .font_semibold()
-                  .text_size(12.5)
+                  .text_size(12)
                   .text_color(t.foreground)
                   .child(fileName)
               )
@@ -1518,7 +1522,7 @@ export class ViewerController {
                     .flex_1()
                     .min_w(0)
                     .truncate()
-                    .text_size(11.5)
+                    .text_size(11)
                     .text_color(t.dim)
                     .child(parentDir)
                 )
@@ -1528,13 +1532,13 @@ export class ViewerController {
             el.child(
               div()
                 .flex_none()
-                .px(6)
-                .py(1)
+                .px(5)
+                .py(0.5)
                 .rounded(4)
                 .bg(t.selected)
                 .border_1()
                 .border_color(t.border)
-                .text_size(10.5)
+                .text_size(10)
                 .font_medium()
                 .text_color(t.ansi3 || t.accent || t.foreground)
                 .child(`Ln ${activeLine}`)
@@ -1564,8 +1568,8 @@ export class ViewerController {
                 id: "viewer-markdown-toggle",
                 active: Boolean(this.viewerMarkdownRendered),
                 disabled: Boolean(this.viewerError || (this.viewerLoading && typeof this.viewerRawText !== "string")),
-                height: 26,
-                rounded: 6,
+                height: 22,
+                rounded: 4,
                 icon: "mods/files-search/icons/file-types/markdown.svg",
                 t,
                 onClick: (_e, cx) => {
@@ -1579,18 +1583,18 @@ export class ViewerController {
           .child(
             h_flex()
               .id("viewer-reload")
-              .h(26)
-              .px(8)
+              .h(22)
+              .px(7)
               .gap(4)
               .flex_none()
               .items_center()
               .justify_center()
-              .rounded(6)
+              .rounded(4)
               .cursor_pointer()
               .border_1()
               .border_color(t.border)
               .bg(t.raised)
-              .text_size(11.5)
+              .text_size(11)
               .text_color(t.muted)
               .hover(s => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -1616,12 +1620,12 @@ export class ViewerController {
                     div()
                       .id("viewer-retry")
                       .px(10)
-                      .py(5)
-                      .rounded(6)
+                      .py(4)
+                      .rounded(4)
                       .border_1()
                       .border_color(t.border)
                       .bg(t.raised)
-                      .text_size(12)
+                      .text_size(11.5)
                       .text_color(t.foreground)
                       .cursor_pointer()
                       .hover(s => s.bg(t.hover))
@@ -1706,12 +1710,12 @@ export class ViewerController {
             scrollHandle: this.viewerNavDropdownScroll,
             anchorRect: this.viewerNavDisambig?.anchorRect || null,
             containerWidth: Math.max(220, Number(this._viewerContainerBounds?.width) || Number(this.viewerViewportWidth) || 760),
-            containerHeight: Math.max(180, Number(this._viewerContainerBounds?.height) || ((Number(this.viewerViewportHeight) || 560) + 40)),
+            containerHeight: Math.max(180, Number(this._viewerContainerBounds?.height) || ((Number(this.viewerViewportHeight) || 560) + 34)),
             minWidth: 280,
             maxWidth: 460,
             maxHeight: Math.max(180, Math.min(300, (Number(this.viewerViewportHeight) || 560) - 60)),
             marginX: 12,
-            marginTop: 46,
+            marginTop: 40,
             marginBottom: 14,
             onSelectCandidate: (cand, pickCx) =>
               this.openNavTarget(cand, this.viewerNavDisambig?.origin, pickCx),

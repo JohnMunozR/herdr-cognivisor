@@ -2475,7 +2475,8 @@ export default class GitHistory extends View {
   }
 
   updateDiffViewportWidth(side, size, cx) {
-    const nextW = Math.round(Number(size?.width) || 0);
+    const zoom = Math.max(0.25, Number(settings()?.zoom) || 1);
+    const nextW = Math.round((Number(size?.width) || 0) / zoom);
     if (nextW <= 0) return;
 
     if (side === "unified") {
@@ -3015,17 +3016,16 @@ export default class GitHistory extends View {
       .id("git-diff-tab-viewer")
       .size_full()
       .min_h(0)
-      .rounded(10)
+      .rounded(0)
       .overflow_hidden()
       .relative()
       .bg(t.background)
-      .border_1()
-      .border_color(t.border)
       .text_color(t.foreground)
-      .text_size(13)
+      .text_size(12.5)
       .track_focus(this.handle)
       .on_size_change((size, cx) => {
-        const w = Math.round(size?.width || 0);
+        const zoom = Math.max(0.25, Number(settings()?.zoom) || 1);
+        const w = Math.round((size?.width || 0) / zoom);
         if (w <= 0) return;
         const prevW = this.viewerWidth || 960;
         if (Math.abs(w - prevW) > 12) {
@@ -3045,15 +3045,15 @@ export default class GitHistory extends View {
       .child(
         (compactViewer ? v_flex() : h_flex().flex_wrap())
           .id("git-diff-toolbar")
-          .min_h(40)
+          .min_h(34)
           .flex_none()
-          .px(12)
-          .py(6)
-          .gap(8)
+          .px(10)
+          .py(5)
+          .gap(6)
           .when(!compactViewer, (b) => b.items_center().justify_between())
           .border_b(1)
           .border_color(t.border)
-          .bg(t.raised)
+          .bg(t.chrome)
           .child(
             h_flex()
               .when(!compactViewer, (b) => b.flex_1().min_w(180))
@@ -3064,10 +3064,10 @@ export default class GitHistory extends View {
                 b.child(
                   div()
                     .flex_none()
-                    .px(6)
-                    .py(1)
+                    .px(5)
+                    .py(0.5)
                     .rounded(4)
-                    .bg(t.background)
+                    .bg(t.raised)
                     .border_1()
                     .border_color(t.border)
                     .text_size(10)
@@ -3080,10 +3080,10 @@ export default class GitHistory extends View {
                 b.child(
                   div()
                     .flex_none()
-                    .px(6)
-                    .py(1)
+                    .px(5)
+                    .py(0.5)
                     .rounded(4)
-                    .bg(t.background)
+                    .bg(t.raised)
                     .border_1()
                     .border_color(t.border)
                     .font_family(mono)
@@ -3105,7 +3105,7 @@ export default class GitHistory extends View {
                       .child(openFile.status || "M")
                   )
                   .when(Boolean(fileIcon), (el) =>
-                    el.child(svg(fileIcon.path).size(14).flex_none().text_color(fileIcon.color))
+                    el.child(svg(fileIcon.path).size(13).flex_none().text_color(fileIcon.color))
                   )
                   .child(
                     div()
@@ -3124,7 +3124,7 @@ export default class GitHistory extends View {
                         .px(4)
                         .py(0.5)
                         .rounded(3)
-                        .bg(t.background)
+                        .bg(t.raised)
                         .border_1()
                         .border_color(t.border)
                         .text_size(9.5)
@@ -3133,10 +3133,10 @@ export default class GitHistory extends View {
                     )
                   )
                   .when(!openFile.binary && (openFile.added || 0) > 0, (el) =>
-                    el.child(div().flex_none().text_size(11).text_color(dt.add).child(`+${openFile.added}`))
+                    el.child(div().flex_none().text_size(10.5).text_color(dt.add).child(`+${openFile.added}`))
                   )
                   .when(!openFile.binary && (openFile.deleted || 0) > 0, (el) =>
-                    el.child(div().flex_none().text_size(11).text_color(dt.del).child(`−${openFile.deleted}`))
+                    el.child(div().flex_none().text_size(10.5).text_color(dt.del).child(`−${openFile.deleted}`))
                   )
               )
               .when(!openFile, (b) =>
@@ -3147,7 +3147,7 @@ export default class GitHistory extends View {
             h_flex()
               .flex_none()
               .flex_wrap()
-              .gap(6)
+              .gap(5)
               .items_center()
               .when(files.length > 0, (b) =>
                 b.child(
@@ -3158,15 +3158,15 @@ export default class GitHistory extends View {
                     .child(
                       h_flex()
                         .id("git-diff-prev")
-                        .h(24)
-                        .w(24)
+                        .h(22)
+                        .w(22)
                         .items_center()
                         .justify_center()
-                        .rounded(5)
+                        .rounded(4)
                         .border_1()
                         .border_color(t.border)
-                        .bg(t.background)
-                        .text_size(11.5)
+                        .bg(t.raised)
+                        .text_size(11)
                         .text_color(canStep ? t.foreground : t.dim)
                         .when(canStep, (p) =>
                           p
@@ -3190,15 +3190,15 @@ export default class GitHistory extends View {
                     .child(
                       h_flex()
                         .id("git-diff-next")
-                        .h(24)
-                        .w(24)
+                        .h(22)
+                        .w(22)
                         .items_center()
                         .justify_center()
-                        .rounded(5)
+                        .rounded(4)
                         .border_1()
                         .border_color(t.border)
-                        .bg(t.background)
-                        .text_size(11.5)
+                        .bg(t.raised)
+                        .text_size(11)
                         .text_color(canStep ? t.foreground : t.dim)
                         .when(canStep, (p) =>
                           p
@@ -3215,13 +3215,13 @@ export default class GitHistory extends View {
                 b.child(
                   h_flex()
                     .id("git-diff-expand")
-                    .h(24)
-                    .px(8)
+                    .h(22)
+                    .px(7)
                     .items_center()
-                    .rounded(5)
+                    .rounded(4)
                     .border_1()
                     .border_color(isExpanded ? (t.accent || t.border) : t.border)
-                    .bg(isExpanded ? t.selected : t.background)
+                    .bg(isExpanded ? t.selected : t.raised)
                     .text_size(11)
                     .text_color(isExpanded ? t.foreground : t.muted)
                     .cursor_pointer()
@@ -3233,18 +3233,18 @@ export default class GitHistory extends View {
               )
               .child(
                 h_flex()
-                  .h(24)
-                  .rounded(5)
+                  .h(22)
+                  .rounded(4)
                   .border_1()
                   .border_color(t.border)
-                  .bg(t.background)
+                  .bg(t.raised)
                   .overflow_hidden()
                   .items_center()
                   .child(
                     h_flex()
                       .id("git-mode-sbs")
                       .h_full()
-                      .px(8)
+                      .px(7)
                       .items_center()
                       .cursor_pointer()
                       .text_size(11)
@@ -3262,7 +3262,7 @@ export default class GitHistory extends View {
                     h_flex()
                       .id("git-mode-unified")
                       .h_full()
-                      .px(8)
+                      .px(7)
                       .items_center()
                       .cursor_pointer()
                       .text_size(11)
@@ -3282,8 +3282,8 @@ export default class GitHistory extends View {
                     id: "git-markdown-toggle",
                     active: isMarkdownActive,
                     compact: compactViewer,
-                    height: 24,
-                    rounded: 5,
+                    height: 22,
+                    rounded: 4,
                     icon: "mods/git-history/icons/file-types/markdown.svg",
                     tooltip: isMarkdownActive ? "Back to commit diff view" : "Render formatted Markdown snapshot",
                     t,
@@ -3294,15 +3294,15 @@ export default class GitHistory extends View {
               .child(
                 h_flex()
                   .id("git-diff-refresh")
-                  .h(24)
-                  .w(24)
+                  .h(22)
+                  .w(22)
                   .items_center()
                   .justify_center()
-                  .rounded(5)
+                  .rounded(4)
                   .border_1()
                   .border_color(t.border)
-                  .bg(t.background)
-                  .text_size(12)
+                  .bg(t.raised)
+                  .text_size(11.5)
                   .text_color(t.muted)
                   .cursor_pointer()
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -3318,9 +3318,9 @@ export default class GitHistory extends View {
           h_flex()
             .id("git-diff-commit-bar")
             .flex_none()
-            .px(12)
-            .py(5)
-            .gap(8)
+            .px(10)
+            .py(4)
+            .gap(6)
             .items_center()
             .border_b(1)
             .border_color(t.border)
@@ -3458,15 +3458,15 @@ export default class GitHistory extends View {
               p.child(
                 h_flex()
                   .id("git-diff-sbs-pager")
-                  .h(28)
+                  .h(26)
                   .flex_none()
-                  .px(12)
+                  .px(10)
                   .gap(8)
                   .items_center()
                   .justify_between()
                   .border_b(1)
                   .border_color(t.border)
-                  .bg(t.raised)
+                  .bg(t.chrome)
                   .text_size(11)
                   .child(
                     div()
@@ -3481,12 +3481,12 @@ export default class GitHistory extends View {
                         h_flex()
                           .id("git-diff-page-prev")
                           .h(20)
-                          .px(8)
+                          .px(7)
                           .items_center()
                           .rounded(4)
                           .border_1()
                           .border_color(t.border)
-                          .bg(t.background)
+                          .bg(t.raised)
                           .text_size(10.5)
                           .text_color(sbsPageInfo.hasPrev ? t.foreground : t.dim)
                           .when(sbsPageInfo.hasPrev, (btn) =>
@@ -3501,12 +3501,12 @@ export default class GitHistory extends View {
                         h_flex()
                           .id("git-diff-page-next")
                           .h(20)
-                          .px(8)
+                          .px(7)
                           .items_center()
                           .rounded(4)
                           .border_1()
                           .border_color(t.border)
-                          .bg(t.background)
+                          .bg(t.raised)
                           .text_size(10.5)
                           .text_color(sbsPageInfo.hasNext ? t.foreground : t.dim)
                           .when(sbsPageInfo.hasNext, (btn) =>
@@ -3671,7 +3671,7 @@ export default class GitHistory extends View {
   // ==========================================
   renderGraphCanvas(commit, rowLayout, graphWidth, lanePalette, t, isSelected) {
     const laneX = (lane) => LANE_PAD_LEFT + lane * LANE_WIDTH;
-    const rowBg = isSelected ? t.selected : t.background;
+    const rowBg = isSelected ? t.selected : t.chrome;
     const paths = [];
 
     if (rowLayout) {
@@ -3781,7 +3781,7 @@ export default class GitHistory extends View {
       .gap(6)
       .items_center()
       .cursor_pointer()
-      .bg(isSelected ? t.selected : t.background)
+      .bg(isSelected ? t.selected : t.chrome)
       .hover((s) => s.bg(isSelected ? t.selected : t.hover))
       .child(this.renderGraphCanvas(commit, rowLayout, graphWidth, lanePalette, t, isSelected))
       .when(shownRefs.length > 0, (el) =>
@@ -3858,11 +3858,11 @@ export default class GitHistory extends View {
       .id(`git-file-${idx}`)
       .w_full()
       .h(FILE_ROW_HEIGHT)
-      .px(10)
+      .px(8)
       .gap(6)
       .items_center()
       .cursor_pointer()
-      .bg(isSelected ? t.selected : t.background)
+      .bg(isSelected ? t.selected : t.chrome)
       .hover((s) => s.bg(isSelected ? t.selected : t.hover))
       .child(
         div()
@@ -4113,14 +4113,14 @@ export default class GitHistory extends View {
       .id("git-history")
       .size_full()
       .min_h(0)
-      .rounded(10)
+      .rounded(0)
       .overflow_hidden()
       .relative()
-      .bg(t.background)
-      .border_1()
+      .bg(t.chrome)
+      .border_l(1)
       .border_color(t.border)
       .text_color(t.foreground)
-      .text_size(13)
+      .text_size(12.5)
       .track_focus(this.handle)
       .on_size_change((size, cx) => {
         const w = Math.round(size?.width || 0);
@@ -4143,9 +4143,9 @@ export default class GitHistory extends View {
       .child(
         h_flex()
           .id("git-header")
-          .h(36)
+          .h(34)
           .flex_none()
-          .px(10)
+          .px(8)
           .gap(6)
           .items_center()
           .justify_between()
@@ -4156,9 +4156,9 @@ export default class GitHistory extends View {
             h_flex()
               .flex_1()
               .min_w(0)
-              .gap(6)
+              .gap(5)
               .items_center()
-              .child(svg("mods/git-history/icons/git-branch.svg").size(13).flex_none().text_color(t.muted))
+              .child(svg("mods/git-history/icons/git-branch.svg").size(12.5).flex_none().text_color(t.muted))
               .child(
                 renderDropdownTrigger({
                   id: "git-repo-btn",
@@ -4197,16 +4197,16 @@ export default class GitHistory extends View {
           .child(
             h_flex()
               .id("git-refresh-btn")
-              .h(24)
-              .w(24)
+              .h(22)
+              .w(22)
               .flex_none()
               .items_center()
               .justify_center()
-              .rounded(5)
+              .rounded(4)
               .border_1()
               .border_color(t.border)
-              .bg(t.background)
-              .text_size(12)
+              .bg(t.raised)
+              .text_size(11.5)
               .text_color(t.muted)
               .cursor_pointer()
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -4221,21 +4221,21 @@ export default class GitHistory extends View {
           .id("git-search-bar")
           .flex_none()
           .px(8)
-          .py(6)
-          .gap(6)
+          .py(5)
+          .gap(5)
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .bg(t.background)
+          .bg(t.chrome)
           .child(
             div()
               .flex_1()
               .min_w(0)
-              .h(26)
-              .px(8)
+              .h(24)
+              .px(7)
               .flex()
               .items_center()
-              .rounded(6)
+              .rounded(4)
               .border_1()
               .border_color(this.typingSearch ? (t.accent || t.border) : t.border)
               .bg(t.raised)
@@ -4247,16 +4247,16 @@ export default class GitHistory extends View {
             el.child(
               h_flex()
                 .id("git-search-clear")
-                .h(26)
-                .w(26)
+                .h(24)
+                .w(24)
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .rounded(6)
+                .rounded(4)
                 .border_1()
                 .border_color(t.border)
                 .bg(t.raised)
-                .text_size(13)
+                .text_size(12.5)
                 .text_color(t.muted)
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -4289,7 +4289,7 @@ export default class GitHistory extends View {
                   .id("git-graph-wrap")
                   .size_full()
                   .relative()
-                  .bg(t.background)
+                  .bg(t.chrome)
                   .when(listCount > 0, (wrap) =>
                     wrap
                       .child(
@@ -4374,7 +4374,7 @@ export default class GitHistory extends View {
                   .min_h(0)
                   .border_t(1)
                   .border_color(t.border)
-                  .bg(t.background)
+                  .bg(t.chrome)
                   .when(Boolean(this.selectedCommit), (det) => {
                     const c = this.selectedCommit;
                     const pLabels = (c.parents || []).map((p) => p.slice(0, 7));
@@ -4383,8 +4383,8 @@ export default class GitHistory extends View {
                         v_flex()
                           .id("git-commit-meta")
                           .flex_none()
-                          .px(10)
-                          .py(6)
+                          .px(8)
+                          .py(5)
                           .gap(3)
                           .border_b(1)
                           .border_color(t.border)
@@ -4407,7 +4407,7 @@ export default class GitHistory extends View {
                                       .px(5)
                                       .py(0.5)
                                       .rounded(4)
-                                      .bg(t.background)
+                                      .bg(t.chrome)
                                       .border_1()
                                       .border_color(t.border)
                                       .font_family(mono)
@@ -4435,7 +4435,7 @@ export default class GitHistory extends View {
                                   .px(5)
                                   .py(0.5)
                                   .rounded(4)
-                                  .bg(t.background)
+                                  .bg(t.chrome)
                                   .border_1()
                                   .border_color(t.border)
                                   .text_size(9.5)
@@ -4525,14 +4525,14 @@ export default class GitHistory extends View {
             overlayId: "git-dropdown-overlay",
             menuId: "git-repo-dropdown",
             triggerId: "git-repo-btn",
-            top: 38,
-            left: 10,
+            top: 36,
+            left: 8,
             anchor: "left",
             minWidth: 190,
             maxWidth: 320,
             maxHeight: 320,
             panelWidth: this.panelWidth || 420,
-            marginX: 20,
+            marginX: 16,
             items: this.getRepoMenuItems(t),
             scrollHandle: this.repoDropdownScroll,
             monoFont: mono,
@@ -4551,14 +4551,14 @@ export default class GitHistory extends View {
             overlayId: "git-dropdown-overlay",
             menuId: "git-branch-dropdown",
             triggerId: "git-branch-btn",
-            top: 38,
-            right: 10,
+            top: 36,
+            right: 8,
             anchor: "right",
             minWidth: 230,
             maxWidth: 340,
             maxHeight: 340,
             panelWidth: this.panelWidth || 420,
-            marginX: 20,
+            marginX: 16,
             items: this.getBranchMenuItems(t),
             search: {
               inputState: this.branchSearchInput,

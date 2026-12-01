@@ -1,134 +1,131 @@
 {
   "id": "root",
-  "type": "row",
+  "type": "column",
   "titlebar": "none",
   "traffic_lights": [
     12,
-    16
-  ],
-  "background": "canvas",
-  "terminal_padding": [
-    14,
     12
   ],
+  "background": "background",
+  "terminal_menu": "cognivisor-modals",
+  "toast": "cognivisor-modals",
+  "terminal_padding": [
+    10,
+    14
+  ],
+  "resizable": false,
   "divider": {
     "width": 1,
     "color": "border"
   },
   "children": [
     {
-      "id": "sidebar",
-      "type": "column",
+      "id": "tabs",
+      "type": "block",
       "size": {
-        "px": 268
+        "px": 36
       },
-      "min": 44,
-      "max": 480,
-      "background": "chrome",
-      "resizable": false,
+      "window_drag": true,
+      "content": {
+        "mod": "cognivisor-tabs"
+      }
+    },
+    {
+      "id": "workspace",
+      "type": "row",
       "children": [
         {
-          "id": "brand",
-          "type": "block",
-          "size": {
-            "px": 46
-          },
-          "window_drag": true,
-          "content": {
-            "mod": "workspace-chrome"
-          }
-        },
-        {
-          "id": "sidebar-lists",
+          "id": "sidebar",
           "type": "column",
+          "size": {
+            "px": 244
+          },
+          "min": 44,
+          "max": 420,
+          "background": "chrome",
+          "resizable": false,
           "children": [
             {
-              "id": "spaces",
+              "id": "brand",
               "type": "block",
               "size": {
-                "weight": 1
+                "px": 56
               },
-              "min": 90,
+              "window_drag": true,
               "content": {
-                "mod": "spaces"
+                "mod": "cognivisor-sidebar",
+                "props": {
+                  "role": "header"
+                }
               }
             },
             {
-              "id": "agents",
+              "id": "sidebar-lists",
+              "type": "column",
+              "children": [
+                {
+                  "id": "spaces",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "mod": "cognivisor-sidebar",
+                    "props": {
+                      "role": "spaces"
+                    }
+                  }
+                },
+                {
+                  "id": "agents",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "mod": "cognivisor-sidebar",
+                    "props": {
+                      "role": "agents"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "id": "sidebar-footer",
               "type": "block",
               "size": {
-                "weight": 1
+                "px": 36
               },
-              "min": 90,
               "content": {
-                "mod": "agents"
+                "mod": "cognivisor-sidebar",
+                "props": {
+                  "role": "footer"
+                }
               }
             }
           ]
         },
         {
-          "id": "sidebar-footer",
-          "type": "block",
-          "size": {
-            "px": 69
-          },
-          "content": {
-            "mod": "workspace-chrome",
-            "props": {
-              "footer": true
-            }
-          }
-        }
-      ]
-    },
-    {
-      "id": "work",
-      "type": "column",
-      "resizable": false,
-      "children": [
-        {
-          "id": "tabs",
-          "type": "block",
-          "size": {
-            "px": 42
-          },
-          "window_drag": true,
-          "content": {
-            "mod": "cognivisor-tabs"
-          }
-        },
-        {
           "id": "work-body",
           "type": "row",
-          "padding": 8,
-          "gap": 8,
+          "padding": 0,
+          "gap": 0,
           "children": [
             {
               "id": "main",
               "type": "block",
+              "background": "border",
               "content": {
                 "tab": "active",
                 "pane": {
-                  "gap": 8,
-                  "radius": 10,
+                  "gap": 1,
+                  "radius": 0,
                   "background": "background",
                   "lone": true,
-                  "border": {
-                    "width": 1,
-                    "color": "border"
-                  },
-                  "focus": {
-                    "width": 1,
-                    "color": "accent"
-                  },
-                  "header": {
-                    "content": {
-                      "mod": "pane"
-                    },
-                    "height": 30,
-                    "position": "top",
-                    "reveal": "always"
-                  }
+                  "veil": 0.25
                 }
               }
             },
@@ -173,31 +170,31 @@
               ]
             }
           ]
-        },
-        {
-          "id": "status",
-          "type": "block",
-          "size": {
-            "px": 28
-          },
-          "content": {
-            "mod": "cognivisor-status"
-          }
-        },
-        {
-          "id": "files-indexer",
-          "type": "block",
-          "size": {
-            "px": 0
-          },
-          "content": {
-            "mod": "files-search",
-            "props": {
-              "role": "indexer"
-            }
-          }
         }
       ]
+    },
+    {
+      "id": "status",
+      "type": "block",
+      "size": {
+        "px": 26
+      },
+      "content": {
+        "mod": "cognivisor-status"
+      }
+    },
+    {
+      "id": "files-indexer",
+      "type": "block",
+      "size": {
+        "px": 0
+      },
+      "content": {
+        "mod": "files-search",
+        "props": {
+          "role": "indexer"
+        }
+      }
     }
   ]
 }

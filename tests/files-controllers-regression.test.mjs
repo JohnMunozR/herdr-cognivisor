@@ -117,7 +117,7 @@ moduleApi.registerHooks({
           export const props = () => st().props;
           export const layout = () => st().layout;
           export const window = () => st().windowInfo;
-          export const settings = () => ({ font_size: 13, font_family: "monospace" });
+          export const settings = () => ({ font_size: 13, font_family: "monospace", ...(st().settings || {}) });
           export const theme = () => new Proxy({}, { get: () => "#ffffff" });
           export const shared = (k) => (k ? st().sharedData[k] : st().sharedData);
           export const setShared = (k, v) => { st().sharedData[k] = v; };
@@ -236,5 +236,23 @@ describe("files-search modular controller regressions", () => {
     assert.equal(cx.everyCalls[0].cancelled, false);
     view.close(cx);
     assert.equal(cx.everyCalls[0].cancelled, true);
+  });
+
+  it("regression: ViewerController divides on_size_change window pixels by settings().zoom so zoomed-out viewports do not clip", () => {
+    state.props = { role: "viewer", root: "/tmp/ws", path: "AGENTS.md" };
+    state.settings = { zoom: 0.8 };
+    const cx = makeCx();
+    const view = new FilesSearch();
+    view.init(state.props, cx);
+    cx.afterCalls.length = 0;
+
+    view.controller.scheduleViewerResizeReflow(800, 640, cx);
+    assert.equal(cx.afterCalls.length, 1);
+    cx.afterCalls[0].fn(cx);
+
+    assert.equal(view.controller.viewerViewportWidth, 1000);
+    assert.equal(view.controller.viewerViewportHeight, 800);
+    state.settings = {};
+    view.close(cx);
   });
 });

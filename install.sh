@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # herdr-cognivisor: installer for the Herdr Multi-Repo Agent IDE cognivisor layout package
-# Integrates the cognivisor layout and 5 active mods (files-search, changes-review, git-history, cognivisor-tabs, cognivisor-status).
+# Integrates the Warp-inspired cognivisor layout and 7 active mods (files-search, changes-review, git-history, cognivisor-tabs, cognivisor-status, cognivisor-sidebar, cognivisor-modals).
 #
 # Usage:
 #   ./install.sh [--home DIR] [--app-bin PATH]
@@ -14,8 +14,8 @@
 
 set -euo pipefail
 
-MODS=(files-search changes-review git-history cognivisor-tabs cognivisor-status)
-LEGACY_MODS=(mesh-tabs mesh-status mesh-flow mesh-test mesh-ship cognivisor-flow cognivisor-test cognivisor-ship)
+MODS=(files-search changes-review git-history cognivisor-tabs cognivisor-status cognivisor-sidebar cognivisor-modals)
+LEGACY_MODS=(mesh-tabs mesh-status mesh-flow mesh-test mesh-ship cognivisor-flow cognivisor-test cognivisor-ship cognivisor-pane)
 
 here="$(cd "$(dirname "$0")" && pwd)"
 pkg_root="$here"
@@ -272,11 +272,13 @@ if not isinstance(keys.get("global"), dict):
 
 keys["global"].setdefault("ctrl-p", "mod.open:files-search")
 keys["global"].setdefault("alt-f", "mod.open:files-search")
+if keys["global"].get("ctrl-shift-k") in (None, "mod.open:picker"):
+    keys["global"]["ctrl-shift-k"] = "mod.open:cognivisor-modals"
 
 with open(path, "w", encoding="utf-8") as f:
     json.dump(keys, f, indent=2)
     f.write("\n")
-print("herdr-cognivisor: Registered Ctrl+P and Alt+F in keys.json")
+print("herdr-cognivisor: Registered Ctrl+P, Alt+F, and Ctrl+Shift+K in keys.json")
 '
 fi
 

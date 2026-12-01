@@ -567,8 +567,8 @@ const REPO_SCAN_SKIP_EXTRA = new Set([
 ]);
 
 export const CHUNK_SIZE = 120;
-export const SHOWN = 9;
-export const ROW_H = 34;
+export const SHOWN = 11;
+export const ROW_H = 28;
 export const LIST_H = SHOWN * ROW_H;
 
 function findLayoutNode(node, id) {

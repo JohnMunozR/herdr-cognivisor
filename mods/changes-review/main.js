@@ -3644,7 +3644,7 @@ export default class ChangesReview extends View {
     const canSave = Boolean(this.commentText.trim());
     const lineTitle = activeSide === "old" ? `Line ${active.line} (removed)` : `Line ${active.line}`;
     return v_flex().id("review-comment-composer").w_full().min_w(0).flex_none()
-      .px(12).py(8).gap(6).bg(t.raised).border_t(1).border_color(t.border)
+      .px(10).py(8).gap(6).bg(t.chrome).border_t(1).border_color(t.border)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(
         h_flex().w_full().min_w(0).items_center().justify_between().gap(8)
@@ -3658,8 +3658,8 @@ export default class ChangesReview extends View {
           )
           .when(Boolean(existing), (e) =>
             e.child(
-              h_flex().id("inline-delete-btn").h(22).px(8).flex_none().items_center().gap(4).rounded(5)
-                .border_1().border_color(t.border).bg(t.background)
+              h_flex().id("inline-delete-btn").h(22).px(7).flex_none().items_center().gap(4).rounded(4)
+                .border_1().border_color(t.border).bg(t.raised)
                 .text_color(t.muted).text_size(11).cursor_pointer()
                 .hover((s) => s.text_color(t.foreground).bg(t.hover))
                 .on_click((_e, cx) => this.removeComment(openKey, active.line, activeSide, cx))
@@ -3669,28 +3669,28 @@ export default class ChangesReview extends View {
           )
       )
       .child(
-        v_flex().id("review-comment-input-box").w_full().min_w(0).h(78).p(7).rounded(7)
+        v_flex().id("review-comment-input-box").w_full().min_w(0).h(78).p(7).rounded(5)
           .border_1().border_color(this.typingComment ? t.accent : t.border).bg(t.background).cursor_text()
           .child(Textarea.new(this.commentInput).w_full().min_w(0).h(62).text_size(12).text_color(t.foreground))
       )
       .child(
-        h_flex().w_full().min_w(0).h(26).gap(8).items_center().justify_between()
+        h_flex().w_full().min_w(0).h(24).gap(8).items_center().justify_between()
           .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child("Esc to cancel · Cmd/Ctrl+Enter to save"))
           .child(
             h_flex().flex_none().gap(6).items_center()
               .child(
-                h_flex().id("inline-cancel-btn").h(26).px(10).flex_none().items_center().rounded(6)
-                  .border_1().border_color(t.border).bg(t.background)
-                  .text_color(t.muted).text_size(11.5).cursor_pointer()
-                  .hover((s) => s.text_color(t.foreground))
+                h_flex().id("inline-cancel-btn").h(24).px(9).flex_none().items_center().rounded(4)
+                  .border_1().border_color(t.border).bg(t.raised)
+                  .text_color(t.muted).text_size(11).cursor_pointer()
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
                   .on_click((_e, cx) => this.cancelActiveComment(cx))
                   .child("Cancel")
               )
               .child(
-                h_flex().id("inline-save-btn").h(26).px(12).flex_none().items_center().rounded(6)
-                  .bg(canSave ? t.solid : t.background)
+                h_flex().id("inline-save-btn").h(24).px(10).flex_none().items_center().rounded(4)
+                  .bg(canSave ? t.solid : t.raised)
                   .text_color(canSave ? t.solid_foreground : t.dim)
-                  .text_size(11.5).font_medium()
+                  .text_size(11).font_medium()
                   .when(canSave, (e) => e.cursor_pointer())
                   .on_click((_e, cx) => this.saveActiveComment(cx))
                   .child(existing ? "Update" : "Save")
@@ -3796,7 +3796,7 @@ export default class ChangesReview extends View {
         .gap(6)
         .items_center()
         .when(services.length > 1 && Boolean(openFile?.serviceName), (b) => b.child(
-          div().flex_none().px(5).py(1).rounded(4).bg(t.background).border_1().border_color(t.border)
+          div().flex_none().px(5).py(0.5).rounded(4).bg(t.raised).border_1().border_color(t.border)
             .text_size(10).font_medium().text_color(t.muted)
             .child(openFile.serviceName)
         ))
@@ -3805,16 +3805,16 @@ export default class ChangesReview extends View {
             .text_color(openFile?.status === "A" ? add : openFile?.status === "D" || openFile?.status === "U" ? del : t.blocked)
             .child(openFile?.status || "M")
         )
-        .when(Boolean(openIcon), (b) => b.child(svg(openIcon.path).size(14).flex_none().text_color(openIcon.color)))
+        .when(Boolean(openIcon), (b) => b.child(svg(openIcon.path).size(13).flex_none().text_color(openIcon.color)))
         .child(
           div().flex_1().min_w(0).truncate().text_size(12).font_medium()
             .text_color(openFileReviewed ? t.muted : t.foreground)
             .child(openFile?.displayPath || openFile?.path || "")
         )
-        .when((openFile?.add || 0) > 0, (b) => b.child(div().flex_none().text_size(11).text_color(add).child(`+${openFile.add}`)))
-        .when((openFile?.del || 0) > 0, (b) => b.child(div().flex_none().text_size(11).text_color(del).child(`−${openFile.del}`)))
+        .when((openFile?.add || 0) > 0, (b) => b.child(div().flex_none().text_size(10.5).text_color(add).child(`+${openFile.add}`)))
+        .when((openFile?.del || 0) > 0, (b) => b.child(div().flex_none().text_size(10.5).text_color(del).child(`−${openFile.del}`)))
         .when(!compactViewer, (b) => b.child(
-          div().flex_none().px(5).py(1).rounded(4).bg(t.background).border_1().border_color(t.border)
+          div().flex_none().px(5).py(0.5).rounded(4).bg(t.raised).border_1().border_color(t.border)
             .text_size(10).text_color(t.muted)
             .child(baseBadgeLabel)
         ));
@@ -3829,9 +3829,9 @@ export default class ChangesReview extends View {
         .when(files.length > 0, (b) => b.child(
           h_flex().flex_none().gap(4).items_center()
             .child(
-              h_flex().id("diff-prev-btn").h(24).w(24).items_center().justify_center().rounded(5)
-                .border_1().border_color(t.border).bg(t.background)
-                .text_size(11.5).text_color(canStepFiles ? t.foreground : t.dim)
+              h_flex().id("diff-prev-btn").h(22).w(22).items_center().justify_center().rounded(4)
+                .border_1().border_color(t.border).bg(t.raised)
+                .text_size(11).text_color(canStepFiles ? t.foreground : t.dim)
                 .when(canStepFiles, (p) => p.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.stepViewerFile(-1, cx)))
                 .tooltip("Previous file")
                 .child("←")
@@ -3840,16 +3840,16 @@ export default class ChangesReview extends View {
               div().flex_none().px(3).text_size(10.5).text_color(t.muted).child(`${fileIdx + 1}/${files.length}`)
             ))
             .child(
-              h_flex().id("diff-next-btn").h(24).w(24).items_center().justify_center().rounded(5)
-                .border_1().border_color(t.border).bg(t.background)
-                .text_size(11.5).text_color(canStepFiles ? t.foreground : t.dim)
+              h_flex().id("diff-next-btn").h(22).w(22).items_center().justify_center().rounded(4)
+                .border_1().border_color(t.border).bg(t.raised)
+                .text_size(11).text_color(canStepFiles ? t.foreground : t.dim)
                 .when(canStepFiles, (p) => p.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.stepViewerFile(1, cx)))
                 .tooltip("Next file")
                 .child("→")
             )
             .child(
-              div().flex_none().px(5).py(1).rounded(4)
-                .bg(allFilesReviewed ? hexWithAlpha(passColor, "22") : t.background)
+              div().flex_none().px(5).py(0.5).rounded(4)
+                .bg(allFilesReviewed ? hexWithAlpha(passColor, "22") : t.raised)
                 .border_1()
                 .border_color(allFilesReviewed ? hexWithAlpha(passColor, "66") : t.border)
                 .text_size(10).font_medium().text_color(allFilesReviewed ? passColor : t.muted)
@@ -3864,8 +3864,8 @@ export default class ChangesReview extends View {
                 id: "diff-markdown-toggle",
                 active: markdownActive,
                 compact: compactViewer,
-                height: 24,
-                rounded: 5,
+                height: 22,
+                rounded: 4,
                 icon: "mods/changes-review/icons/file-types/markdown.svg",
                 tooltip: markdownActive ? "Switch back to diff view" : "Render formatted Markdown",
                 t,
@@ -3873,9 +3873,9 @@ export default class ChangesReview extends View {
               })
             ))
             .child(
-              h_flex().id("diff-reload-btn").h(24).w(24).items_center().justify_center().rounded(5)
-                .border_1().border_color(t.border).bg(t.background)
-                .text_size(12).text_color(t.muted).cursor_pointer()
+              h_flex().id("diff-reload-btn").h(22).w(22).items_center().justify_center().rounded(4)
+                .border_1().border_color(t.border).bg(t.raised)
+                .text_size(11.5).text_color(t.muted).cursor_pointer()
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
                 .tooltip(markdownActive ? "Reload Markdown & diff" : "Reload diff")
                 .on_click((_e, cx) => this.loadViewerDiffNow(diff, cx, { forceReload: true }))
@@ -3884,12 +3884,12 @@ export default class ChangesReview extends View {
             .child(
               h_flex()
                 .id("diff-viewed-btn")
-                .h(24)
-                .px(compactViewer ? 8 : 10)
+                .h(22)
+                .px(compactViewer ? 7 : 9)
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .rounded(5)
+                .rounded(4)
                 .border_1()
                 .cursor_pointer()
                 .tooltip(openFileReviewed ? "Click to unapprove file" : "Approve file & advance to next unreviewed file")
@@ -3917,11 +3917,12 @@ export default class ChangesReview extends View {
             )
         );
 
-    return v_flex().id("review-tab-viewer").size_full().min_h(0).rounded(10).overflow_hidden().relative()
-      .bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+    return v_flex().id("review-tab-viewer").size_full().min_h(0).rounded(0).overflow_hidden().relative()
+      .bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.handle)
       .on_size_change((size, cx) => {
-        const w = Math.round(size?.width || 0);
+        const zoom = Math.max(0.25, Number(settings()?.zoom) || 1);
+        const w = Math.round((size?.width || 0) / zoom);
         const prevW = this.viewerWidth || 900;
         if (w > 0 && Math.abs(w - prevW) > 12) {
           const compactChanged = (prevW < 680) !== (w < 680);
@@ -4001,15 +4002,15 @@ export default class ChangesReview extends View {
       .when(Boolean(openFile), (el) => el.child(
         (compactViewer ? v_flex() : h_flex().flex_wrap())
           .id("diff-file-review-bar")
-          .min_h(40)
+          .min_h(34)
           .flex_none()
-          .px(compactViewer ? 10 : 12)
-          .py(6)
-          .gap(compactViewer ? 6 : 8)
+          .px(10)
+          .py(5)
+          .gap(compactViewer ? 5 : 6)
           .when(!compactViewer, (b) => b.items_center().justify_between())
           .border_b(1)
           .border_color(t.border)
-          .bg(t.raised)
+          .bg(t.chrome)
           .child(renderFileInfo())
           .child(renderReviewControls())
       ))
@@ -4056,8 +4057,9 @@ export default class ChangesReview extends View {
               }
               return v_flex().id("changes-diff-viewport").flex_1().min_h(0).w_full()
                 .on_size_change((size, sizeCx) => {
-                  const w = Math.round(size?.width || 0);
-                  const h = Math.round(size?.height || 0);
+                  const zoom = Math.max(0.25, Number(settings()?.zoom) || 1);
+                  const w = Math.round((size?.width || 0) / zoom);
+                  const h = Math.round((size?.height || 0) / zoom);
                   this.scheduleDiffResizeReflow(w, h, sizeCx);
                 })
                 .when(Boolean(diffRowLayout) && this.rows.length > 0, (el) =>
@@ -4229,24 +4231,25 @@ export default class ChangesReview extends View {
 
     const renderPanelHeaderBadges = () =>
       h_flex().flex_none().gap(6).items_center()
-        .child(div().flex_none().font_semibold().child("Changes"))
-        .child(div().flex_none().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(compactPanel ? `${this.files.length}` : `${this.files.length} files`))
+        .child(div().flex_none().text_size(11.5).font_semibold().child("Changes"))
+        .child(div().flex_none().px(5).py(0.5).rounded(4).bg(t.raised).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(compactPanel ? `${this.files.length}` : `${this.files.length} files`))
         .when(this.files.length > 0 && reviewedFilesCount > 0, (el) => el.child(
           div()
             .flex_none()
             .px(5)
-            .py(1)
+            .py(0.5)
             .rounded(4)
             .border_1()
             .border_color(allFilesReviewed ? hexWithAlpha(passColor, "77") : t.border)
             .when(allFilesReviewed, (b) => b.bg(hexWithAlpha(passColor, "22")))
+            .when(!allFilesReviewed, (b) => b.bg(t.raised))
             .text_size(10)
             .font_medium()
             .text_color(allFilesReviewed ? passColor : t.muted)
             .child(`${reviewedFilesCount}/${this.files.length} ✓`)
         ));
 
-    return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().relative().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
+    return v_flex().id("changes").size_full().min_h(0).rounded(0).overflow_hidden().relative().bg(t.chrome).border_l(1).border_color(t.border).text_color(t.foreground).text_size(12.5).track_focus(this.handle)
       .on_size_change((size, cx) => {
         const w = Math.round(size?.width || 0);
         const prevW = this.panelWidth || 420;
@@ -4271,11 +4274,11 @@ export default class ChangesReview extends View {
       })
       // Compact unified header (no commit picker, no repo filter bar)
       .child(
-        h_flex().min_h(40).flex_none().px(compactPanel ? 10 : 12).py(6).gap(8).items_center().border_b(1).border_color(t.border)
+        h_flex().min_h(34).flex_none().px(10).py(5).gap(6).items_center().border_b(1).border_color(t.border)
           .child(renderPanelHeaderBadges())
           .child(div().flex_1())
-          .child(div().flex_none().text_size(11).text_color(add).child(`+${addCount}`))
-          .child(div().flex_none().text_size(11).text_color(del).child(`−${delCount}`))
+          .child(div().flex_none().text_size(10.5).text_color(add).child(`+${addCount}`))
+          .child(div().flex_none().text_size(10.5).text_color(del).child(`−${delCount}`))
       )
 
       // Pre-existing hidden files banner + toggle + baseline reset
@@ -4287,11 +4290,11 @@ export default class ChangesReview extends View {
         return el.child(
           h_flex()
             .id("preexisting-baseline-bar")
-            .min_h(28)
+            .min_h(26)
             .flex_none()
             .px(10)
-            .py(4)
-            .gap(6)
+            .py(3)
+            .gap(5)
             .items_center()
             .border_b(1)
             .border_color(t.border)
@@ -4301,7 +4304,7 @@ export default class ChangesReview extends View {
                 .flex_1()
                 .min_w(0)
                 .truncate()
-                .text_size(11)
+                .text_size(10.5)
                 .text_color(this.showAllWorkingChanges ? t.foreground : t.muted)
                 .child(label),
             )
@@ -4310,12 +4313,12 @@ export default class ChangesReview extends View {
                 .id("toggle-preexisting-btn")
                 .flex_none()
                 .px(6)
-                .py(2)
+                .py(1)
                 .rounded(4)
                 .border_1()
                 .border_color(this.showAllWorkingChanges ? (t.accent || t.border) : t.border)
                 .bg(t.background)
-                .text_size(10.5)
+                .text_size(10)
                 .font_medium()
                 .text_color(this.showAllWorkingChanges ? (t.accent || t.foreground) : t.foreground)
                 .cursor_pointer()
@@ -4329,12 +4332,12 @@ export default class ChangesReview extends View {
                 .id("reset-baseline-btn")
                 .flex_none()
                 .px(6)
-                .py(2)
+                .py(1)
                 .rounded(4)
                 .border_1()
                 .border_color(t.border)
                 .bg(t.background)
-                .text_size(10.5)
+                .text_size(10)
                 .text_color(t.muted)
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -4346,24 +4349,24 @@ export default class ChangesReview extends View {
       })
 
       // Unified changed files list across all session-touched repositories
-      .child(v_flex().id("changes-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.files.map((f) => {
+      .child(v_flex().id("changes-list").flex_1().min_h(0).overflow_y_scrollbar().p(5).gap(1).children(this.files.map((f) => {
         const parts = f.path.split("/"), name = parts.pop();
         const isReviewed = this.isFileReviewed(f, flow);
         const isOpen = highlightedOpenKey === f.key;
         const fileIcon = resolveDiffFileIcon(f.path, t);
-        return h_flex().id(`change-${f.key}`).h(28).flex_none().px(8).gap(7).items_center().rounded(7).cursor_pointer()
+        return h_flex().id(`change-${f.key}`).h(26).flex_none().px(7).gap(6).items_center().rounded(5).cursor_pointer()
           .when(isOpen, (e) => e.bg(t.selected))
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(isOpen ? t.selected : t.hover))
           .on_click((_e, cx) => this.pick(f.key, cx))
           .child(
             h_flex()
               .id(`file-check-${f.key}`)
-              .w(15)
-              .h(15)
+              .w(14)
+              .h(14)
               .flex_none()
               .items_center()
               .justify_center()
-              .rounded(4)
+              .rounded(3)
               .border_1()
               .cursor_pointer()
               .tooltip(isReviewed ? "Mark file as unreviewed" : "Mark file as reviewed")
@@ -4374,24 +4377,24 @@ export default class ChangesReview extends View {
                 cx.stop_propagation();
                 this.toggleFileReviewed(f, cx);
               })
-              .child(div().text_size(9.5).font_semibold().child(isReviewed ? "✓" : ""))
+              .child(div().text_size(9).font_semibold().child(isReviewed ? "✓" : ""))
           )
-          .child(div().w(14).text_size(11).text_color(f.status === "A" ? add : f.status === "D" || f.status === "U" ? del : t.blocked).child(f.status))
+          .child(div().w(12).text_size(10.5).text_color(f.status === "A" ? add : f.status === "D" || f.status === "U" ? del : t.blocked).child(f.status))
           .when(this.services.length > 1, (e) => e.child(
             div().flex_none().px(4).py(0.5).rounded(3).bg(t.raised).border_1().border_color(t.border).text_size(9.5).text_color(t.muted).child(f.serviceName)
           ))
           .child(svg(fileIcon.path).size(13).flex_none().text_color(fileIcon.color))
           .child(
-            h_flex().flex_1().min_w(0)
+            h_flex().flex_1().min_w(0).text_size(12)
               .child(div().text_color(t.dim).truncate().child(parts.length ? parts.join("/") + "/" : ""))
               .child(div().max_w(260).min_w(0).truncate().text_color(isReviewed ? (isOpen ? t.muted : t.dim) : t.foreground).child(name))
           )
-          .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(isReviewed ? t.dim : add).child(`+${f.add}`)))
-          .when(f.del > 0, (e) => e.child(div().text_size(11).text_color(isReviewed ? t.dim : del).child(`−${f.del}`)));
+          .when(f.add > 0, (e) => e.child(div().text_size(10.5).text_color(isReviewed ? t.dim : add).child(`+${f.add}`)))
+          .when(f.del > 0, (e) => e.child(div().text_size(10.5).text_color(isReviewed ? t.dim : del).child(`−${f.del}`)));
       })).when(!this.files.length, (e) => e.child(
         v_flex().p(8).gap(8).items_start()
           .child(
-            div().text_color(this.error ? del : t.dim).child(
+            div().text_size(11.5).text_color(this.error ? del : t.dim).child(
               this.error || (this.loading ? "Loading changes…" : !this.workspaceRoot ? "No folder" : "No changes in this session yet")
             )
           )
@@ -4400,7 +4403,7 @@ export default class ChangesReview extends View {
               .id("changes-retry-btn")
               .px(8)
               .py(3)
-              .rounded(5)
+              .rounded(4)
               .border_1()
               .border_color(t.border)
               .bg(t.raised)
@@ -4419,25 +4422,25 @@ export default class ChangesReview extends View {
           ))
       )))
 
-      .when(this.limited, (el) => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
-      .when(Boolean(this.panelNote), (e) => e.child(div().px(10).py(4).text_size(11).text_color(del).child(this.panelNote)))
+      .when(this.limited, (el) => el.child(div().px(10).py(4).text_size(10.5).text_color(t.dim).child("Showing the first 1,000 changed files")))
+      .when(Boolean(this.panelNote), (e) => e.child(div().px(10).py(4).text_size(10.5).text_color(del).child(this.panelNote)))
 
       // Bottom switcher bar (Review | Commit)
       .child(
-        h_flex().flex_none().h(28).px(8).gap(6).items_center().border_t(1).border_color(t.border).bg(t.raised)
+        h_flex().flex_none().h(28).px(8).gap(4).items_center().border_t(1).border_color(t.border).bg(t.chrome)
           .child(
-            h_flex().id("tab-review").px(8).py(3).gap(5).items_center().rounded(4).text_size(11).font_medium().cursor_pointer()
-              .when(this.bottomTab === "review", (e) => e.bg(t.background).text_color(t.foreground).border_1().border_color(t.border), (e) => e.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+            h_flex().id("tab-review").h(22).px(7).gap(4).items_center().rounded(4).text_size(11).font_medium().cursor_pointer()
+              .when(this.bottomTab === "review", (e) => e.bg(t.selected).text_color(t.foreground).border_1().border_color(t.border), (e) => e.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
               .on_click((_e, cx) => { this.bottomTab = "review"; cx.notify(); })
               .child(svg("mods/changes-review/icons/comment.svg").size(11).text_color(this.bottomTab === "review" ? t.foreground : t.muted))
               .child(div().child("Review"))
               .when(sessionReviews.length > 0, (el) => el.child(
-                div().px(4).py(0.5).rounded(3).border_1().border_color(t.border).text_color(t.muted).text_size(9.5).child(String(sessionReviews.length))
+                div().px(4).py(0.5).rounded(3).bg(t.raised).border_1().border_color(t.border).text_color(t.muted).text_size(9.5).child(String(sessionReviews.length))
               ))
           )
           .child(
-            h_flex().id("tab-commit").px(8).py(3).gap(5).items_center().rounded(4).text_size(11).font_medium().cursor_pointer()
-              .when(this.bottomTab === "commit", (e) => e.bg(t.background).text_color(t.foreground).border_1().border_color(t.border), (e) => e.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+            h_flex().id("tab-commit").h(22).px(7).gap(4).items_center().rounded(4).text_size(11).font_medium().cursor_pointer()
+              .when(this.bottomTab === "commit", (e) => e.bg(t.selected).text_color(t.foreground).border_1().border_color(t.border), (e) => e.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
               .on_click((_e, cx) => { this.bottomTab = "commit"; cx.notify(); })
               .child(svg("mods/changes-review/icons/git-commit.svg").size(11).text_color(this.bottomTab === "commit" ? t.foreground : t.muted))
               .child(div().child("Commit"))
@@ -4447,30 +4450,31 @@ export default class ChangesReview extends View {
       // Commit section (strictly targets visible dirty working-tree files)
       .when(this.bottomTab === "commit", (el) => el.child(
         targetRepos.length > 0 || this.files.length === 0
-          ? h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border).bg(t.background)
+          ? h_flex().flex_none().p(8).gap(6).items_center().border_t(1).border_color(t.border).bg(t.chrome)
               .child(
-                div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typingCommit ? t.accent : t.border).bg(t.background).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                div().id("commit-message").flex_1().min_w(0).h(30).px(8).flex().items_center().rounded(5).border_1().border_color(this.typingCommit ? t.accent : t.border).bg(t.background).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                   .child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground))
               )
               .child(
-                div().id("commit").h(32).px(14).flex().items_center().rounded(8)
+                div().id("commit").h(28).px(12).flex().items_center().rounded(5)
                   .bg(commitEnabled ? t.solid : t.raised)
                   .text_color(commitEnabled ? t.solid_foreground : t.dim)
-                  .text_size(12)
+                  .text_size(11.5)
+                  .font_medium()
                   .when(commitEnabled, (e) => e.cursor_pointer())
                   .on_click((_e, cx) => this.commit(cx))
                   .child(this.busy ? "Committing…" : targetRepos.length > 1 ? `Commit (${targetRepos.length} repos)` : "Commit")
               )
-          : h_flex().flex_none().px(12).py(8).gap(6).items_center().border_t(1).border_color(t.border).bg(t.background)
+          : h_flex().flex_none().px(10).py(8).gap(6).items_center().border_t(1).border_color(t.border).bg(t.chrome)
               .child(svg("mods/changes-review/icons/git-commit.svg").size(12).flex_none().text_color(t.muted))
-              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("All session changes are already committed (no uncommitted working-tree files)."))
+              .child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).child("All session changes are already committed (no uncommitted working-tree files)."))
       ))
 
       // Review section (scrollable list of side-aware notes + send to agent)
       .when(this.bottomTab === "review", (el) => el.child(
-        v_flex().flex_none().p(8).gap(6).border_t(1).border_color(t.border).bg(t.background)
+        v_flex().flex_none().p(8).gap(6).border_t(1).border_color(t.border).bg(t.chrome)
           .when(sessionReviews.length === 0, (h) => h.child(
-            div().py(6).px(4).text_size(11).text_color(t.dim).child("Click any changed file to review its diff in a tab.")
+            div().py(5).px(4).text_size(11).text_color(t.dim).child("Click any changed file to review its diff in a tab.")
           ))
           .when(sessionReviews.length > 0, (l) => l.child(
             div().w_full().h(Math.min(116, Math.max(26, sessionReviews.length * 29 - 3))).flex_none().relative()
@@ -4482,11 +4486,11 @@ export default class ChangesReview extends View {
                     const servicePrefix = this.services.length > 1 && r.serviceName ? `[${r.serviceName}] ` : "";
                     const noteSide = normalizeCommentSide(r.side);
                     const sideTag = noteSide === "old" ? " (-)" : "";
-                    return h_flex().id(`review-${r.fileKey || r.file}-${noteSide}-${r.line}`).h(26).flex_none().px(8).gap(8).items_center().rounded(6).bg(t.raised).cursor_pointer()
+                    return h_flex().id(`review-${r.fileKey || r.file}-${noteSide}-${r.line}`).h(26).flex_none().px(7).gap(6).items_center().rounded(4).bg(t.raised).cursor_pointer()
                       .hover((s) => s.bg(t.hover))
                       .on_click((_e, cx) => this.jumpToComment(r, cx))
                       .child(svg("mods/changes-review/icons/comment.svg").size(11).text_color(t.muted))
-                      .child(div().text_size(11).text_color(t.muted).child(`${servicePrefix}${fileName}:${r.line}${sideTag}`))
+                      .child(div().text_size(10.5).text_color(t.muted).child(`${servicePrefix}${fileName}:${r.line}${sideTag}`))
                       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(firstLine))
                       .child(
                         div().p(3).rounded(4).cursor_pointer().hover((s) => s.bg(t.background))
@@ -4519,10 +4523,11 @@ export default class ChangesReview extends View {
                       .child("Clear all")
                   ))
                   .child(
-                    h_flex().id("send-review-btn").h(30).px(14).gap(6).items_center().rounded(8)
+                    h_flex().id("send-review-btn").h(28).px(11).gap(5).items_center().rounded(5)
                       .bg(sessionReviews.length > 0 && !this.sendingReview ? t.solid : t.raised)
                       .text_color(sessionReviews.length > 0 && !this.sendingReview ? t.solid_foreground : t.dim)
-                      .text_size(12)
+                      .text_size(11.5)
+                      .font_medium()
                       .when(sessionReviews.length > 0 && !this.sendingReview, (b) => b.cursor_pointer().on_click((_e, cx) => this.sendReview(cx)))
                       .child(svg("mods/changes-review/icons/send.svg").size(11).text_color(sessionReviews.length > 0 && !this.sendingReview ? t.solid_foreground : t.dim))
                       .child(div().child(this.sendingReview ? "Sending…" : "Send to agent"))

@@ -95,6 +95,7 @@ const BASELINE_PRUNE_INTERVAL_MS = 10 * 60 * 1000;
 const GIT_STATUS_CONCURRENCY = 4;
 const REPO_EVAL_CONCURRENCY = 3;
 const SIG_HASH_BATCH_CONCURRENCY = 4;
+const TREE_ROW_HEIGHT = 26;
 
 export class PanelController {
   constructor(cx) {
@@ -1406,12 +1407,12 @@ export class PanelController {
     const t = theme();
     return div()
       .id(id)
-      .size(26)
+      .size(22)
       .flex_none()
       .flex()
       .items_center()
       .justify_center()
-      .rounded(6)
+      .rounded(4)
       .cursor_pointer()
       .text_color(t.muted)
       .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -1483,21 +1484,21 @@ export class PanelController {
       const isSelected = Boolean(selectedKey && rowKey && rowKey === selectedKey);
       return h_flex()
         .id(row.key)
-        .h(28)
+        .h(TREE_ROW_HEIGHT)
         .w_full()
         .min_w(0)
         .pl(8)
-        .pr(12)
-        .gap(7)
+        .pr(10)
+        .gap(6)
         .items_center()
-        .rounded(7)
+        .rounded(4)
         .cursor_pointer()
         .when(isSelected, el => el.bg(t.selected))
         .hover(s => s.bg(isSelected ? t.selected : t.hover))
-        .child(div().w(12).flex_none())
-        .child(svg(siblingIcon.path).size(14).flex_none().text_color(siblingIcon.color))
-        .child(div().flex_1().min_w(0).truncate().child(row.name))
-        .child(div().flex_none().text_size(11).font_medium().text_color(t.blocked).child(row.mark));
+        .child(div().w(11).flex_none())
+        .child(svg(siblingIcon.path).size(13).flex_none().text_color(siblingIcon.color))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).child(row.name))
+        .child(div().flex_none().text_size(10.5).font_medium().text_color(t.blocked).child(row.mark));
     }
 
     const { path, depth, entry, open, isLoadingFolder, isRepo, dirCount, mark } = row;
@@ -1506,27 +1507,27 @@ export class PanelController {
     const isSelected = Boolean(!entry.dir && selectedKey && rowKey && rowKey === selectedKey);
     return h_flex()
       .id(`file-${path}`)
-      .h(28)
+      .h(TREE_ROW_HEIGHT)
       .w_full()
       .min_w(0)
-      .pl(8 + depth * 18)
-      .pr(12)
-      .gap(7)
+      .pl(8 + depth * 16)
+      .pr(10)
+      .gap(6)
       .items_center()
-      .rounded(7)
+      .rounded(4)
       .cursor_pointer()
       .when(isSelected, el => el.bg(t.selected))
       .hover(s => s.bg(isSelected ? t.selected : t.hover))
-      .child(entry.dir ? svg(`mods/files-search/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
-      .child(svg(entry.dir ? "mods/files-search/folder.svg" : entryIcon.path).size(14).flex_none().text_color(entry.dir ? t.muted : entryIcon.color))
+      .child(entry.dir ? svg(`mods/files-search/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim) : div().w(11).flex_none())
+      .child(svg(entry.dir ? "mods/files-search/folder.svg" : entryIcon.path).size(13).flex_none().text_color(entry.dir ? t.muted : entryIcon.color))
       .child(
         h_flex()
           .flex_1()
           .min_w(0)
           .overflow_hidden()
-          .gap(6)
+          .gap(5)
           .items_center()
-          .child(div().min_w(0).truncate().child(entry.name))
+          .child(div().min_w(0).truncate().text_size(12).child(entry.name))
           .when(isRepo, el =>
             el.child(
               div()
@@ -1561,7 +1562,7 @@ export class PanelController {
         el.child(
           div()
             .flex_none()
-            .text_size(11)
+            .text_size(10.5)
             .text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked)
             .child(mark)
         )
@@ -1569,7 +1570,7 @@ export class PanelController {
       .when(isLoadingFolder, el =>
         el.child(
           svg("mods/files-search/spinner.svg")
-            .size(12)
+            .size(11)
             .flex_none()
             .text_color(t.working || t.accent || t.muted)
             .spin(900)
@@ -1649,13 +1650,13 @@ export class PanelController {
       .track_focus(this.panelHandle)
       .size_full()
       .min_h(0)
-      .rounded(10)
+      .rounded(0)
       .overflow_hidden()
-      .bg(t.background)
-      .border_1()
+      .bg(t.chrome)
+      .border_l(1)
       .border_color(t.border)
       .text_color(t.foreground)
-      .text_size(13)
+      .text_size(12.5)
       .on_key_down((e, cx) => {
         // IntelliJ double Shift shortcut detection
         // Ignore key repeat when Shift is held down
@@ -1677,45 +1678,45 @@ export class PanelController {
       })
       .child(
         h_flex()
-          .h(42)
+          .h(34)
           .flex_none()
-          .pl(14)
-          .pr(10)
-          .gap(8)
+          .pl(10)
+          .pr(8)
+          .gap(6)
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .child(div().font_semibold().child("Files"))
-          .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.root?.split(/[\\/]/).filter(Boolean).pop() || this.root || ""))
-          .child(this.button("files-search-btn", svg("mods/files-search/search.svg").size(14), () => this.openSearchOverlay()))
+          .child(div().text_size(11.5).font_semibold().child("Files"))
+          .child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child(this.root?.split(/[\\/]/).filter(Boolean).pop() || this.root || ""))
+          .child(this.button("files-search-btn", svg("mods/files-search/search.svg").size(13), () => this.openSearchOverlay()))
       )
       // Compact horizontal scrollable service quick-filter bar
       .when(Boolean(this.services?.length > 1 || (this.serviceFilter && this.serviceFilter !== "all")), el =>
         el.child(
           h_flex()
-            .h(30)
-            .px(10)
-            .gap(6)
+            .h(26)
+            .px(8)
+            .gap(4)
             .items_center()
             .border_b(1)
             .border_color(t.border)
-            .bg(t.raised)
+            .bg(t.chrome)
             .overflow_x_scroll()
             // Pill 'All'
             .child(
               h_flex()
                 .flex_none()
-                .px(8)
-                .py(2)
+                .px(7)
+                .py(1)
                 .rounded(4)
                 .cursor_pointer()
-                .text_size(11)
+                .text_size(10.5)
                 .font_medium()
                 .when(this.serviceFilter === "all" || !this.serviceFilter, p =>
-                  p.bg(t.background).text_color(t.foreground).border_1().border_color(t.border)
+                  p.bg(t.selected).text_color(t.foreground).border_1().border_color(t.border)
                 )
                 .when(this.serviceFilter !== "all" && Boolean(this.serviceFilter), p =>
-                  p.text_color(t.muted).hover(s => s.text_color(t.foreground))
+                  p.text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
                 )
                 .on_click((_e, cx) => this.resetServiceFilter(cx))
                 .child("All")
@@ -1728,19 +1729,19 @@ export class PanelController {
                 return h_flex()
                   .id(`svc-pill-${s.id}`)
                   .flex_none()
-                  .px(8)
-                  .py(2)
-                  .gap(5)
+                  .px(7)
+                  .py(1)
+                  .gap(4)
                   .items_center()
                   .rounded(4)
                   .cursor_pointer()
-                  .text_size(11)
+                  .text_size(10.5)
                   .font_medium()
                   .when(isSelected, p =>
-                    p.bg(t.background).text_color(t.foreground).border_1().border_color(t.border)
+                    p.bg(t.selected).text_color(t.foreground).border_1().border_color(t.border)
                   )
                   .when(!isSelected, p =>
-                    p.text_color(t.muted).hover(s => s.text_color(t.foreground))
+                    p.text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
                   )
                   .on_click((_e, cx) => this.selectService(s.id, cx))
                   .child(div().child(s.name))
@@ -1751,7 +1752,7 @@ export class PanelController {
                         .py(0.5)
                         .rounded(3)
                         .bg(t.raised)
-                        .text_size(9.5)
+                        .text_size(9)
                         .text_color(t.blocked)
                         .child(String(count))
                     )
@@ -1766,7 +1767,7 @@ export class PanelController {
           .min_h(0)
           .w_full()
           .min_w(0)
-          .px(6)
+          .px(5)
           .py(4)
           .when(visibleRows.length > 0, treeWrap =>
             treeWrap.child(
@@ -1780,7 +1781,7 @@ export class PanelController {
                   v_virtual_list(
                     "files-tree",
                     visibleRows.length,
-                    28,
+                    TREE_ROW_HEIGHT,
                     index => visibleRows[index].key,
                     range => {
                       const items = [];
@@ -1802,7 +1803,7 @@ export class PanelController {
               div()
                 .p(8)
                 .flex_none()
-                .text_size(12)
+                .text_size(11.5)
                 .text_color(t.dim)
                 .child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))
             )
@@ -1812,7 +1813,7 @@ export class PanelController {
               div()
                 .p(8)
                 .flex_none()
-                .text_size(11)
+                .text_size(10.5)
                 .text_color(t.dim)
                 .child("File list limited to 500 entries per folder and 5,000 total")
             )

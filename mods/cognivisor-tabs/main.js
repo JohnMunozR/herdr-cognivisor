@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, ScrollHandle, InputState, Input } from "gpui-base";
+import { h_flex, v_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import {
-  spaces, panes, terminals, exec, hc, run, openOverlay,
+  spaces, panes, terminals, exec, hc, run, openOverlay, closeOverlay, props, keys,
   theme, window, shared, setShared, layout, settings,
 } from "herdr";
 import {
@@ -16,6 +16,9 @@ import {
   extractPromptLine,
   summarizePrompt,
   cleanBranchSlug,
+  buildTabContextMenuItems,
+  computeTabContextMenuHeight,
+  shouldConfirmTabClose,
 } from "./tab-logic.js";
 import { createModLogger, renderErrorFallbackCard } from "./diagnostics.js";
 
@@ -46,14 +49,46 @@ function safeReadFlows() {
   return safeReadSharedObject("cognivisor.flows");
 }
 
+function openLastTabCloseConfirm(tabId) {
+  openOverlay({
+    mod: "cognivisor-modals",
+    kind: "dialog",
+    frame: "none",
+    width: 380,
+    height: 158,
+    props: {
+      role: "confirm",
+      title: "Close space?",
+      detail: "Closing the last tab will close this space and its running terminals.",
+      confirmLabel: "Close",
+      destructive: true,
+      command: { name: "tab.close", args: { id: tabId, confirmed: true } },
+    },
+  });
+}
+
 export default class CognivisorTabs extends View {
-  init(_props, cx) {
+  init(initialProps, cx) {
     this.logger = createModLogger("cognivisor-tabs");
+    const hostProps = props() ?? {};
+    const p =
+      initialProps && typeof initialProps === "object" && Object.keys(initialProps).length > 0
+        ? { ...hostProps, ...initialProps }
+        : hostProps;
+    this.isTabMenu = Boolean(p.tabMenu);
+    if (this.isTabMenu) {
+      this.menuAt = 0;
+      this.menuFocus = cx.focus_handle();
+      this.menuFocus.focus();
+      return;
+    }
+
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.probeCache = new Map();
     this.editingTabId = null;
     this.editingStartedAt = 0;
+    this.hoveredTabId = null;
     this.knownTabIds = new Set();
     this.focusRenameTask = null;
     this.pendingPanelSyncTask = null;
@@ -175,6 +210,7 @@ export default class CognivisorTabs extends View {
       this.space = space.id;
       this.pending = null;
       this.editingTabId = null;
+      this.hoveredTabId = null;
       if (!(first && !(space.id in panels))) {
         const stored = panels[space.id] ?? null;
         const want = resolveSpacePanelTarget(stored, enabled);
@@ -345,8 +381,198 @@ export default class CognivisorTabs extends View {
     }
   }
 
+  renderTabContextMenu(cx) {
+    const t = theme();
+    const p = props() ?? {};
+    const list = buildTabContextMenuItems({
+      tabId: p.tabId,
+      spaceId: p.spaceId,
+      panesList: panes(),
+      keysList: keys(),
+    });
+    if (list.length === 0) return div();
+    if (this.menuAt >= list.length) this.menuAt = 0;
+
+    const choose = (index) => {
+      const entry = list[index];
+      if (!entry) return;
+      const overlayId = p.overlay;
+      if (overlayId) closeOverlay(overlayId);
+      if (entry.id === "rename") {
+        const allSpaces = spaces() ?? [];
+        const ownerSpace =
+          allSpaces.find((s) => s.id === p.spaceId) ||
+          allSpaces.find((s) => (s.tabs ?? []).some((tab) => tab.id === p.tabId)) ||
+          null;
+        const targetTab = (ownerSpace?.tabs ?? []).find((tab) => tab.id === p.tabId) || null;
+        const tabPanes = panes().filter((pane) => pane.tab === p.tabId);
+        const program =
+          tabPanes.find((pane) => pane.program?.agent)?.program ?? tabPanes[0]?.program;
+        const currentTabName = targetTab
+          ? (/^tb\d+$/.test(targetTab.name) ? (program?.name ?? "Terminal") : targetTab.name)
+          : "";
+        openOverlay({
+          mod: "cognivisor-modals",
+          kind: "dialog",
+          frame: "none",
+          width: 380,
+          height: 164,
+          props: {
+            role: "prompt",
+            title: "Rename tab",
+            value: currentTabName,
+            command: { name: "tab.rename", args: { id: p.tabId } },
+          },
+        });
+        return;
+      }
+      if (entry.id === "close-tab") {
+        const allSpaces = spaces() ?? [];
+        const ownerSpace =
+          allSpaces.find((s) => s.id === p.spaceId) ||
+          allSpaces.find((s) => (s.tabs ?? []).some((tab) => tab.id === p.tabId)) ||
+          null;
+        if (shouldConfirmTabClose(ownerSpace?.tabs)) {
+          openLastTabCloseConfirm(p.tabId);
+        } else {
+          run("tab.close", { id: p.tabId });
+        }
+        return;
+      }
+      if (entry.selectTabFirst && p.tabId) {
+        run("tab.select", { id: p.tabId });
+      }
+      run(entry.command, entry.args);
+    };
+
+    return v_flex()
+      .id("cognivisor-tab-menu")
+      .when(Boolean(this.menuFocus), (el) => el.track_focus(this.menuFocus))
+      .w_full()
+      .min_h(0)
+      .p(0)
+      .gap(0)
+      .rounded(4)
+      .border_1()
+      .border_color(t.border)
+      .shadow_lg()
+      .overflow_hidden()
+      .bg(t.chrome)
+      .text_size(12)
+      .text_color(t.foreground)
+      .on_key_down((e, keyCx) => {
+        if (e.key === "down" || e.key === "ArrowDown") {
+          this.menuAt = (this.menuAt + 1) % list.length;
+        } else if (e.key === "up" || e.key === "ArrowUp") {
+          this.menuAt = (this.menuAt - 1 + list.length) % list.length;
+        } else if (e.key === "enter" || e.key === "Enter") {
+          choose(this.menuAt);
+          return;
+        } else if (e.key === "escape" || e.key === "Escape") {
+          if (p.overlay) closeOverlay(p.overlay);
+          return;
+        } else {
+          return;
+        }
+        keyCx.notify();
+      })
+      .child(
+        h_flex()
+          .h(26)
+          .px(10)
+          .flex_none()
+          .items_center()
+          .justify_between()
+          .bg(t.chrome)
+          .border_b(1)
+          .border_color(t.border)
+          .child(
+            div()
+              .text_size(10.5)
+              .font_semibold()
+              .text_color(t.muted)
+              .child("TAB"),
+          ),
+      )
+      .child(
+        v_flex()
+          .py(4)
+          .children(
+            list.map((entry, idx) => {
+              const selected = idx === this.menuAt;
+              const destructive = entry.id === "close-tab" || entry.id === "close-pane";
+              return v_flex()
+                .when(idx > 0 && entry.dividerBefore, (el) =>
+                  el.child(div().my(4).h(1).flex_none().bg(t.border)),
+                )
+                .child(
+                  h_flex()
+                    .id(`ctm-${entry.id}`)
+                    .relative()
+                    .h(28)
+                    .px(10)
+                    .gap(8)
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .text_color(destructive ? t.blocked : t.foreground)
+                    .when(selected, (el) =>
+                      el
+                        .bg(t.selected)
+                        .child(
+                          div()
+                            .absolute()
+                            .left(0)
+                            .top(0)
+                            .bottom(0)
+                            .w(2)
+                            .bg(t.accent),
+                        ),
+                    )
+                    .hover((s) => s.bg(t.hover))
+                    .on_hover((on, hoverCx) => {
+                      if (on && this.menuAt !== idx) {
+                        this.menuAt = idx;
+                        hoverCx.notify();
+                      }
+                    })
+                    .on_click(() => choose(idx))
+                    .child(
+                      svg(`mods/cognivisor-tabs/icons/${entry.icon}.svg`)
+                        .size(13)
+                        .flex_none()
+                        .text_color(destructive ? t.blocked : t.muted),
+                    )
+                    .child(div().flex_1().min_w(0).truncate().child(entry.label))
+                    .when(Boolean(entry.shortcut), (el) =>
+                      el.child(
+                        h_flex()
+                          .flex_none()
+                          .h(17)
+                          .px(4.5)
+                          .rounded(3)
+                          .bg(t.raised)
+                          .border_1()
+                          .border_color(t.border)
+                          .items_center()
+                          .justify_center()
+                          .text_size(9.5)
+                          .font_medium()
+                          .text_color(t.dim)
+                          .child(entry.shortcut),
+                      ),
+                    ),
+                );
+            }),
+          ),
+      );
+  }
+
   render(cx) {
     try {
+      if (this.isTabMenu || props()?.tabMenu) {
+        return this.renderTabContextMenu(cx);
+      }
       return this.renderInner(cx);
     } catch (err) {
       const ser = this.logger?.recordRenderError(err, { selected: this.selected || null }, cx);
@@ -380,21 +606,84 @@ export default class CognivisorTabs extends View {
     const allPanes = panes();
     const openFileTabs = safeReadSharedObject("cognivisor.openFileTabs");
     const stop = (_e, cx) => cx.stop_propagation();
-    const button = (id, label, action) =>
+
+    const root = layout();
+    const sidebar = findNode(root, "sidebar");
+    const sidebarVisible = Boolean(sidebar && !sidebar.hidden);
+    const w = window();
+    const hasMacTrafficLights = Boolean(
+      w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights,
+    );
+    const leftClusterPl = hasMacTrafficLights
+      ? Math.max(76, (root.traffic_lights[0] + 64) / (settings()?.zoom || 1))
+      : 6;
+
+    const panel = findNode(root, "panel");
+    const body = findNode(root, "panel-body");
+    const enabled = PANEL_DEFS.map((d) => d.id);
+    this.syncPanel(space, panel, body, enabled, cx);
+
+    let hasNewUnseenTab = false;
+    for (const tab of shown) {
+      if (tab?.id && !this.knownTabIds.has(tab.id)) {
+        this.knownTabIds.add(tab.id);
+        hasNewUnseenTab = true;
+      }
+    }
+    if (hasNewUnseenTab && !this.pendingTabScanTask) {
+      this.pendingTabScanTask = cx.timer.after(0, (cx) => {
+        this.pendingTabScanTask = null;
+        this.scanUnnamedTabs(cx);
+      });
+    }
+
+    const iconButton = (id, child, action, { activeTint = false, tooltip = null } = {}) =>
       div()
         .id(id)
-        .size(26)
+        .size(24)
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(6)
-        .text_color(t.dim)
+        .rounded(4)
+        .text_color(activeTint ? t.foreground : t.muted)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
         .on_mouse_down("left", stop)
         .on_click(action)
-        .child(label);
+        .child(child);
+
+    const sidebarIconColor = sidebarVisible ? t.foreground : t.muted;
+    const sidebarToggleIcon = h_flex()
+      .w(14)
+      .h(11)
+      .rounded(2)
+      .border_1()
+      .border_color(sidebarIconColor)
+      .overflow_hidden()
+      .child(
+        div()
+          .w(4)
+          .h_full()
+          .border_r(1)
+          .border_color(sidebarIconColor)
+          .when(sidebarVisible, (el) => el.bg(t.selected)),
+      );
+
+    const gridDot = () =>
+      div()
+        .size(4)
+        .rounded(1)
+        .border_1()
+        .border_color(t.muted);
+
+    const quickPickerIcon = v_flex()
+      .gap(2)
+      .items_center()
+      .justify_center()
+      .child(h_flex().gap(2).child(gridDot()).child(gridDot()))
+      .child(h_flex().gap(2).child(gridDot()).child(gridDot()));
 
     const item = (c, i) => {
       const tabPanes = allPanes.filter((p) => p.tab === c.id);
@@ -405,19 +694,25 @@ export default class CognivisorTabs extends View {
       const { isViewerTab, modIconPath, usesAccentTint } = classifyViewerTab(tabPanes, openFileEntry);
       const displayName = /^tb\d+$/.test(c.name) ? (program?.name ?? "Terminal") : c.name;
       const isEditing = this.editingTabId === c.id;
+      const isHovered = this.hoveredTabId === c.id;
+      const showClose = (c.active || isViewerTab || isHovered) && !isEditing;
       const modIconColor = usesAccentTint
         ? (c.active ? (t.accent || t.foreground) : t.muted)
         : (openFileEntry?.iconColor || (c.active ? t.foreground : t.muted));
 
       return h_flex()
         .id(`tab-${c.id}`)
-        .h(29)
+        .relative()
+        .h_full()
+        .min_w(112)
+        .max_w(210)
         .px(10)
-        .gap(7)
-        .rounded(7)
+        .gap(6)
+        .rounded(0)
         .items_center()
         .flex_none()
-        .text_size(12.8)
+        .text_size(12.2)
+        .when(c.active, (el) => el.font_medium())
         .when(Boolean(openFileEntry?.displayPath), (el) => el.tooltip(openFileEntry.displayPath))
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, (el) =>
@@ -426,11 +721,18 @@ export default class CognivisorTabs extends View {
             cx.notify();
           }),
         )
-        .border(1)
-        .border_color(c.active ? t.border : t.chrome)
+        .border_r(1)
+        .border_color(t.border)
         .bg(c.active ? t.raised : t.chrome)
         .text_color(c.active ? t.foreground : t.muted)
-        .hover((s) => s.bg(t.hover))
+        .when(!c.active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .on_hover((hovered, cx) => {
+          const next = hovered ? c.id : (this.hoveredTabId === c.id ? null : this.hoveredTabId);
+          if (next !== this.hoveredTabId) {
+            this.hoveredTabId = next;
+            cx.notify();
+          }
+        })
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           if (isEditing) return;
@@ -459,18 +761,37 @@ export default class CognivisorTabs extends View {
         })
         .on_mouse_down("right", (_e, cx) => {
           cx.stop_propagation();
+          const previewItems = buildTabContextMenuItems({
+            tabId: c.id,
+            spaceId: space.id,
+            panesList: allPanes,
+            keysList: [],
+          });
           openOverlay({
-            mod: "menu",
+            mod: "cognivisor-tabs",
             kind: "popup",
-            width: 200,
-            props: { tab: "tab", target: { id: c.id, space: space.id } },
+            frame: "none",
+            width: 226,
+            height: computeTabContextMenuHeight(previewItems),
+            props: { tabMenu: true, tabId: c.id, spaceId: space.id },
           });
         })
+        .when(c.active, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .top(0)
+              .left(0)
+              .right(0)
+              .h(1.5)
+              .bg(t.accent),
+          ),
+        )
         .when(Boolean(program?.icon), (el) =>
           el.child(
             program.tint
-              ? svg(program.icon).size(14).text_color(t.muted)
-              : image(program.icon).size(14),
+              ? svg(program.icon).size(13.5).flex_none().text_color(c.active ? t.foreground : t.muted)
+              : image(program.icon).size(13.5).flex_none(),
           ),
         )
         .when(!program?.icon && Boolean(modIconPath), (el) =>
@@ -480,12 +801,12 @@ export default class CognivisorTabs extends View {
           el.child(
             div()
               .id(`tab-rename-${c.id}`)
-              .w(150)
+              .w(140)
               .h(22)
               .px(6)
               .flex()
               .items_center()
-              .rounded(5)
+              .rounded(4)
               .bg(t.background)
               .border_1()
               .border_color(t.accent)
@@ -501,79 +822,68 @@ export default class CognivisorTabs extends View {
                 Input.new(this.renameInput)
                   .w_full()
                   .h_full()
-                  .text_size(12.2)
+                  .text_size(12)
                   .text_color(t.foreground),
               ),
           ),
         )
         .when(!isEditing, (el) =>
-          el.child(div().max_w(170).truncate().child(c.zoomed ? `${displayName} Z` : displayName)),
+          el.child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .child(c.zoomed ? `${displayName} Z` : displayName),
+          ),
         )
         .when(c.status === "working", (el) =>
           el.child(svg("mods/cognivisor-tabs/icons/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)),
         )
         .when(c.status === "blocked" || c.status === "done", (el) =>
-          el.child(div().size(6).rounded(3).bg(t[c.status])),
+          el.child(div().size(6).rounded(3).flex_none().bg(t[c.status])),
         )
-        .when((c.active || isViewerTab) && !isEditing, (el) =>
+        .when(!isEditing, (el) =>
           el.child(
-            div()
-              .id(`close-${c.id}`)
-              .text_color(c.active ? t.dim : t.muted)
-              .cursor_pointer()
-              .hover((s) => s.text_color(t.foreground))
-              .on_mouse_down("left", stop)
-              .on_click((_e, cx) => {
-                cx.stop_propagation();
-                run("tab.close", { id: c.id });
-              })
-              .child(svg("mods/cognivisor-tabs/icons/close.svg").size(12)),
+            showClose
+              ? div()
+                  .id(`close-${c.id}`)
+                  .size(16)
+                  .flex_none()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .rounded(3)
+                  .text_color(c.active ? t.muted : t.dim)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.selected).text_color(t.foreground))
+                  .on_mouse_down("left", stop)
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    if (shouldConfirmTabClose(shown)) {
+                      openLastTabCloseConfirm(c.id);
+                    } else {
+                      run("tab.close", { id: c.id });
+                    }
+                  })
+                  .child(svg("mods/cognivisor-tabs/icons/close.svg").size(11))
+              : div().size(16).flex_none(),
           ),
         );
     };
-
-    const root = layout();
-    const sidebar = findNode(root, "sidebar");
-    const w = window();
-    // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
-    const lightsPadding =
-      w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-        ? Math.max(
-            10,
-            (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0),
-          )
-        : 10;
-
-    const panel = findNode(root, "panel");
-    const body = findNode(root, "panel-body");
-    const enabled = PANEL_DEFS.map((d) => d.id);
-    this.syncPanel(space, panel, body, enabled, cx);
-
-    let hasNewUnseenTab = false;
-    for (const tab of shown) {
-      if (tab?.id && !this.knownTabIds.has(tab.id)) {
-        this.knownTabIds.add(tab.id);
-        hasNewUnseenTab = true;
-      }
-    }
-    if (hasNewUnseenTab && !this.pendingTabScanTask) {
-      this.pendingTabScanTask = cx.timer.after(0, (cx) => {
-        this.pendingTabScanTask = null;
-        this.scanUnnamedTabs(cx);
-      });
-    }
 
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex()
         .id(`panel-${id}`)
-        .h(26)
-        .px(8)
+        .h(24)
+        .px(7)
         .gap(5)
         .flex_none()
         .items_center()
-        .rounded(6)
-        .text_size(12)
+        .rounded(4)
+        .border_1()
+        .border_color(on ? t.border : t.chrome)
+        .text_size(11.5)
         .cursor_pointer()
         .bg(on ? t.selected : t.chrome)
         .text_color(on ? t.foreground : t.muted)
@@ -587,16 +897,100 @@ export default class CognivisorTabs extends View {
             run("layout.show", { id: "panel" });
           }
         })
-        .child(svg(icon).size(14))
+        .child(svg(icon).size(12.5).flex_none())
         .child(label);
     };
 
-    let bar = h_flex()
+    const newTabTrigger = h_flex()
+      .id("tab-new")
+      .h_full()
+      .px(9)
+      .gap(4)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .text_color(t.muted)
+      .cursor_pointer()
+      .tooltip("New tab")
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stop)
+      .on_click(() =>
+        openOverlay({
+          mod: "cognivisor-modals",
+          kind: "popup",
+          frame: "none",
+          width: 256,
+          height: 396,
+          props: { role: "new-menu", spaceId: space?.id ?? null },
+        }),
+      )
+      .child(svg("mods/cognivisor-tabs/icons/plus.svg").size(13).flex_none())
+      .child(
+        svg("mods/cognivisor-tabs/icons/chevron-down.svg")
+          .size(10.5)
+          .flex_none()
+          .text_color(t.dim),
+      );
+
+    let rightCluster = h_flex()
+      .h_full()
+      .flex_none()
+      .items_center()
+      .px(8)
+      .gap(4)
+      .child(
+        iconButton(
+          "search-everywhere",
+          div().text_size(14).child("⌕"),
+          () => run("mod.open", { name: "files-search" }),
+          { tooltip: "Search everywhere" },
+        ),
+      )
+      .child(div().w(1).h(14).flex_none().bg(t.border));
+
+    for (const def of PANEL_DEFS) {
+      if (enabled.includes(def.id)) {
+        rightCluster = rightCluster.child(panelButton(def.id, def.label, def.icon));
+      }
+    }
+
+    rightCluster = rightCluster.when(w?.buttons, (el) =>
+      el
+        .child(div().w(1).h(14).flex_none().bg(t.border))
+        .child(
+          iconButton(
+            "minimize",
+            w.platform === "windows" ? svg("mods/cognivisor-tabs/icons/win-min.svg").size(15) : "−",
+            () => run("window.minimize"),
+          ),
+        )
+        .child(
+          iconButton(
+            "maximize",
+            w.platform === "windows"
+              ? svg(`mods/cognivisor-tabs/${w.maximized ? "icons/win-restore.svg" : "icons/win-max.svg"}`).size(15)
+              : "□",
+            () => run("window.maximize"),
+          ),
+        )
+        .child(
+          iconButton(
+            "close-window",
+            w.platform === "windows"
+              ? svg("mods/cognivisor-tabs/icons/win-close.svg").size(15)
+              : svg("mods/cognivisor-tabs/icons/close.svg").size(12.5),
+            () => run("window.close"),
+          ),
+        ),
+    );
+
+    return h_flex()
       .size_full()
+      .w_full()
+      .h(36)
       .min_w(0)
-      .px(10)
-      .pl(lightsPadding)
-      .gap(3)
+      .px(0)
+      .gap(0)
       .items_center()
       .bg(t.chrome)
       .border_b(1)
@@ -609,12 +1003,46 @@ export default class CognivisorTabs extends View {
       })
       .child(
         h_flex()
+          .h_full()
+          .flex_none()
+          .items_center()
+          .pl(leftClusterPl)
+          .pr(6)
+          .gap(2)
+          .child(
+            iconButton(
+              "sidebar-toggle",
+              sidebarToggleIcon,
+              () => run(sidebarVisible ? "layout.hide" : "layout.show", { id: "sidebar" }),
+              { activeTint: sidebarVisible, tooltip: sidebarVisible ? "Hide sidebar" : "Show sidebar" },
+            ),
+          )
+          .child(
+            iconButton(
+              "quick-picker",
+              quickPickerIcon,
+              () =>
+                openOverlay({
+                  mod: "cognivisor-modals",
+                  kind: "popup",
+                  frame: "none",
+                  width: 580,
+                  height: 420,
+                  props: { role: "picker" },
+                }),
+              { tooltip: "Quick picker" },
+            ),
+          ),
+      )
+      .child(div().w(1).h_full().flex_none().bg(t.border))
+      .child(
+        h_flex()
           .id("tab-scroll")
           .flex_1()
           .min_w(0)
           .h_full()
           .items_center()
-          .gap(3)
+          .gap(0)
           .overflow_x_scrollbar()
           .track_scroll(this.scroll)
           .on_size_change((_size, cx) => {
@@ -623,47 +1051,9 @@ export default class CognivisorTabs extends View {
               cx.notify();
             }
           })
-          .children(shown.map(item)),
+          .children(shown.map(item))
+          .child(newTabTrigger),
       )
-      .child(
-        button("tab-new", "+", () =>
-          openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),
-        ),
-      );
-
-    for (const def of PANEL_DEFS) {
-      if (enabled.includes(def.id)) {
-        bar = bar.child(panelButton(def.id, def.label, def.icon));
-      }
-    }
-
-    return bar.when(w?.buttons, (el) =>
-      el
-        .child(
-          button(
-            "minimize",
-            w.platform === "windows" ? svg("mods/cognivisor-tabs/icons/win-min.svg").size(16) : "−",
-            () => run("window.minimize"),
-          ),
-        )
-        .child(
-          button(
-            "maximize",
-            w.platform === "windows"
-              ? svg(`mods/cognivisor-tabs/${w.maximized ? "icons/win-restore.svg" : "icons/win-max.svg"}`).size(16)
-              : "□",
-            () => run("window.maximize"),
-          ),
-        )
-        .child(
-          button(
-            "close-window",
-            w.platform === "windows"
-              ? svg("mods/cognivisor-tabs/icons/win-close.svg").size(16)
-              : svg("mods/cognivisor-tabs/icons/close.svg").size(13),
-            () => run("window.close"),
-          ),
-        ),
-    );
+      .child(rightCluster);
   }
 }

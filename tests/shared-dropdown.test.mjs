@@ -18,11 +18,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
 
 describe("shared dropdown engine & git-history sync parity", () => {
-  test("mods/git-history/dropdown-logic.js and dropdown.js stay byte-identical to shared/", () => {
-    for (const file of ["dropdown-logic.js", "dropdown.js"]) {
-      const canonical = readFileSync(resolve(ROOT, "shared", file), "utf8");
-      const modCopy = readFileSync(resolve(ROOT, "mods/git-history", file), "utf8");
-      assert.equal(modCopy, canonical, `mods/git-history/${file} must match shared/${file} verbatim`);
+  test("mods/git-history and mods/files-search dropdown files stay byte-identical to shared/", () => {
+    for (const modDir of ["mods/git-history", "mods/files-search"]) {
+      for (const file of ["dropdown-logic.js", "dropdown.js"]) {
+        const canonical = readFileSync(resolve(ROOT, "shared", file), "utf8");
+        const modCopy = readFileSync(resolve(ROOT, modDir, file), "utf8");
+        assert.equal(modCopy, canonical, `${modDir}/${file} must match shared/${file} verbatim`);
+      }
     }
   });
 
@@ -286,6 +288,15 @@ describe("shared dropdown engine & git-history sync parity", () => {
     const popoverSrc = src.slice(popoverIdx);
     const wheelStopMatches = popoverSrc.match(/\.on_scroll_wheel\(\(_e,\s*cx\)\s*=>\s*cx\.stop_propagation\(\)\)/g) || [];
     assert.equal(wheelStopMatches.length, 2, "both overlay backdrop and menu card must stop scroll wheel propagation");
+  });
+
+  test("shared/dropdown.js enforces Warp popover chrome, uppercase semibold section headers, and zero hardcoded hex colors", () => {
+    const src = readFileSync(resolve(ROOT, "shared/dropdown.js"), "utf8");
+    assert.match(src, /\.rounded\(8\)/, "outer popover must use rounded(8)");
+    assert.match(src, /\.shadow_lg\(\)/, "outer popover must use shadow_lg()");
+    assert.match(src, /\.font_semibold\(\)/, "section headers must use font_semibold()");
+    assert.match(src, /String\(item\.label \|\| ""\)\.toUpperCase\(\)/, "section headers must render uppercase labels");
+    assert.doesNotMatch(src, /#[0-9a-fA-F]{3,8}\b/, "shared/dropdown.js must not hardcode hex colors");
   });
 
   test("filterDropdownItems filters multi-token queries across label/rightText, prunes empty sections/dividers, and returns empty state", () => {

@@ -209,3 +209,104 @@ export function cleanBranchSlug(branch, ticket) {
   if (!slug || DEFAULT_BRANCHES.has(slug.toLowerCase())) return "";
   return trimCleanly(slug, 28);
 }
+
+export function resolveCommandShortcut(keysList, command, args) {
+  if (!Array.isArray(keysList) || !command) return "";
+  const firstVal = args && typeof args === "object" ? Object.values(args)[0] : null;
+  const hit = keysList.find(
+    (b) =>
+      b?.section === "global"
+      && (b.action === command || (firstVal != null && b.action === `${command}:${firstVal}`)),
+  );
+  return hit?.keys ? String(hit.keys) : "";
+}
+
+export function buildTabContextMenuItems({ tabId, spaceId, panesList, keysList }) {
+  const allPanes = Array.isArray(panesList) ? panesList : [];
+  const tabPanes = allPanes.filter((p) => p?.tab === tabId);
+  const targetPane = tabPanes.find((p) => p?.focused) || tabPanes[0] || null;
+  const paneId = targetPane?.pane ?? null;
+  const isZoomed = Boolean(targetPane?.zoomed);
+  const multiPane = tabPanes.length > 1;
+
+  const entry = (id, label, command, args, icon, opts = {}) => ({
+    id,
+    label,
+    command,
+    args,
+    icon,
+    shortcut: resolveCommandShortcut(keysList, command, args),
+    dividerBefore: Boolean(opts.dividerBefore),
+    selectTabFirst: Boolean(opts.selectTabFirst),
+  });
+
+  const list = [
+    entry("rename", "Rename", "tab.rename", { id: tabId }, "rename"),
+    entry("new-tab", "New tab", "tab.new", { space: spaceId }, "plus"),
+  ];
+
+  if (paneId) {
+    list.push(
+      entry(
+        "split-right",
+        "Split right",
+        "pane.split",
+        { direction: "right", pane: paneId },
+        "split-right",
+        { dividerBefore: true, selectTabFirst: !targetPane.focused },
+      ),
+      entry(
+        "split-down",
+        "Split down",
+        "pane.split",
+        { direction: "down", pane: paneId },
+        "split-down",
+        { selectTabFirst: !targetPane.focused },
+      ),
+      entry(
+        "zoom",
+        isZoomed ? "Restore pane" : "Zoom pane",
+        "pane.zoom",
+        { pane: paneId },
+        isZoomed ? "unzoom" : "zoom",
+        { selectTabFirst: !targetPane.focused },
+      ),
+    );
+  }
+
+  if (paneId && multiPane) {
+    list.push(
+      entry("close-pane", "Close pane", "pane.close", { pane: paneId }, "close", {
+        dividerBefore: true,
+      }),
+      entry("close-tab", "Close tab", "tab.close", { id: tabId }, "close"),
+    );
+  } else {
+    list.push(
+      entry("close-tab", "Close tab", "tab.close", { id: tabId }, "close", {
+        dividerBefore: true,
+      }),
+    );
+  }
+
+  return list;
+}
+
+export function computeTabContextMenuHeight(items) {
+  const list = Array.isArray(items) ? items : [];
+  let dividers = 0;
+  for (let i = 1; i < list.length; i++) {
+    if (list[i]?.dividerBefore) dividers += 1;
+  }
+  return Math.max(84, list.length * 28 + dividers * 9 + 12 + 27);
+}
+
+export function shouldConfirmTabClose(tabsInSpace) {
+  if (Array.isArray(tabsInSpace)) {
+    return tabsInSpace.length <= 1;
+  }
+  if (typeof tabsInSpace === "number" && Number.isFinite(tabsInSpace)) {
+    return tabsInSpace <= 1;
+  }
+  return false;
+}

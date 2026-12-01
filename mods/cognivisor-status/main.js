@@ -1,10 +1,26 @@
 import { View, div, svg } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { spaces, agents, theme, shared, run, window, keys } from "herdr";
+import { h_flex, v_flex } from "gpui-base";
+import { spaces, agents, theme, shared, run, window, keys, layout } from "herdr";
 import { createModLogger } from "./diagnostics.js";
 
 function normPath(p) {
   return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+function shortFolder(folder) {
+  const norm = normPath(folder);
+  if (!norm) return "";
+  const parts = norm.split("/").filter(Boolean);
+  return parts[parts.length - 1] || norm;
+}
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
 }
 
 export default class CognivisorStatus extends View {
@@ -36,8 +52,8 @@ export default class CognivisorStatus extends View {
     cx.notify();
   }
 
-  // Format the actual bound key for app.palette; fall back to "commands" when unbound.
-  hint() {
+  // Format the actual bound key for app.palette; returns null when unbound.
+  paletteBinding() {
     const mac = window()?.platform === "macos";
     const mod = {
       cmd: mac ? "⌘" : "Ctrl+",
@@ -49,8 +65,7 @@ export default class CognivisorStatus extends View {
     const allKeys = keys() ?? [];
     const b = allKeys.find((k) => k.section === "global" && k.action === "app.palette");
     const parts = b && b.keys.endsWith("--") ? [...b.keys.slice(0, -2).split("-"), "-"] : b?.keys?.split("-");
-    const key = parts && parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("");
-    return key ? `${key}  commands` : "commands";
+    return parts ? parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("") : null;
   }
 
   render() {
@@ -58,28 +73,39 @@ export default class CognivisorStatus extends View {
     const spaceList = spaces() ?? [];
     const space = spaceList.find((s) => s.active) ?? null;
 
+    const root = layout();
+    const panel = findNode(root, "panel");
+    const body = findNode(root, "panel-body");
+    const filesOpen = Boolean(panel && !panel.hidden && body?.active === "files");
+
     const cognivisorServices = shared("cognivisor.services");
     const activeFolder = space?.folder ? normPath(space.folder) : null;
     const servicesRoot = cognivisorServices?.workspaceRoot ? normPath(cognivisorServices.workspaceRoot) : null;
     const servicesMatchSpace = !activeFolder || !servicesRoot || servicesRoot === activeFolder;
     const services = servicesMatchSpace && Array.isArray(cognivisorServices?.services) ? cognivisorServices.services : [];
     const dirtyCount = services.filter((s) => (Number(s?.workingCount) || 0) > 0 || s?.dirty === true).length;
+    const serviceNoun = services.length === 1 ? "service" : "services";
     const servicesText = dirtyCount > 0
-      ? `${services.length} services · ${dirtyCount} dirty`
-      : `${services.length} services`;
+      ? `${services.length} ${serviceNoun} · ${dirtyCount} dirty`
+      : `${services.length} ${serviceNoun}`;
+
+    const activeServiceState = shared("cognivisor.activeService");
+    const activeServiceMatchesSpace =
+      !activeFolder ||
+      !activeServiceState?.workspaceRoot ||
+      normPath(activeServiceState.workspaceRoot) === activeFolder;
+    const activeServiceObj =
+      activeServiceMatchesSpace && activeServiceState?.serviceId && activeServiceState.serviceId !== "all"
+        ? services.find((s) => s?.id === activeServiceState.serviceId) ?? null
+        : null;
+    const folderLabel = activeServiceObj?.name || shortFolder(space?.folder);
+    const folderTooltip = activeServiceObj?.root || space?.folder || "";
 
     const agentList = agents() ?? [];
-    const needsCount = agentList.filter((a) => a.status === "blocked").length;
+    const blockedCount = agentList.filter((a) => a.status === "blocked").length;
     const workingCount = agentList.filter((a) => a.status === "working").length;
-    const agentDotColor = needsCount > 0 ? t.blocked : workingCount > 0 ? t.working : t.dim;
-
-    const iconLabel = (id, icon, text) => h_flex()
-      .id(id)
-      .flex_none()
-      .gap(5)
-      .items_center()
-      .child(svg(`mods/cognivisor-status/icons/${icon}.svg`).size(12.5).flex_none())
-      .child(div().truncate().child(text));
+    const agentDotColor = blockedCount > 0 ? t.blocked : workingCount > 0 ? t.working : t.dim;
+    const agentNoun = agentList.length === 1 ? "agent" : "agents";
 
     const diag = shared("cognivisor.diagnostics");
     const diagErrors = Number(diag?.errorCount) || 0;
@@ -87,65 +113,153 @@ export default class CognivisorStatus extends View {
       ? `${diagErrors} diagnostic ${diagErrors === 1 ? "error" : "errors"} (${diag?.lastErrorMod || "mod"}: ${diag?.lastErrorEvent || "error"}). Click to export JSON report.`
       : "Export Cognivisor diagnostic JSON report";
 
+    const paletteKey = this.paletteBinding();
+
+    const chip = (id, { active = false, textColor = null, hoverTextColor = null, tooltip = null, onClick = null } = {}) => {
+      const baseColor = textColor || (active ? t.foreground : t.muted);
+      const nextHoverText = hoverTextColor || t.foreground;
+      return h_flex()
+        .id(id)
+        .h(18)
+        .px(6)
+        .gap(4)
+        .flex_none()
+        .items_center()
+        .rounded(4)
+        .bg(active ? t.selected : t.raised)
+        .text_size(11)
+        .text_color(baseColor)
+        .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
+        .when(Boolean(onClick), (el) =>
+          el
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(nextHoverText))
+            .on_click(onClick),
+        );
+    };
+
+    const folderIcon = (color) =>
+      v_flex()
+        .w(10)
+        .h(8.5)
+        .flex_none()
+        .justify_end()
+        .child(div().w(4.5).h(2).rounded_tl(1.5).rounded_tr(1.5).bg(color))
+        .child(div().w(10).h(6.5).rounded(1.5).border_1().border_color(color));
+
+    const machineName = space?.machine ?? "This computer";
+    const machineChip = chip("status-machine", {
+      textColor: t.foreground,
+      tooltip: space?.machine ? `Remote host: ${space.machine}` : "Local machine",
+    })
+      .child(div().text_size(11).font_semibold().text_color(t.accent).child("^"))
+      .child(div().max_w(140).truncate().child(machineName));
+
+    const servicesChip = chip("status-services", {
+      textColor: dirtyCount > 0 ? t.foreground : t.muted,
+      tooltip: dirtyCount > 0
+        ? `${servicesText} — click to open Review drawer`
+        : `${servicesText} — click to open Review drawer`,
+      onClick: () => {
+        run("layout.select", { stack: "panel-body", child: "changes" });
+        run("layout.show", { id: "panel" });
+      },
+    })
+      .child(div().size(6).rounded(3).flex_none().bg(dirtyCount > 0 ? t.working : t.done))
+      .child(div().truncate().child(servicesText));
+
+    const filesChip = chip("status-files", {
+      active: filesOpen,
+      tooltip: filesOpen ? "Hide Files panel" : "Open Files panel",
+      onClick: () => {
+        if (filesOpen) {
+          run("layout.hide", { id: "panel" });
+        } else {
+          run("layout.select", { stack: "panel-body", child: "files" });
+          run("layout.show", { id: "panel" });
+        }
+      },
+    })
+      .child(folderIcon(filesOpen ? t.foreground : t.muted))
+      .child("Files");
+
+    const folderChip = chip("status-folder", {
+      tooltip: folderTooltip,
+    })
+      .child(
+        activeServiceObj
+          ? svg("mods/cognivisor-status/icons/layers.svg").size(11).flex_none().text_color(t.muted)
+          : folderIcon(t.muted),
+      )
+      .child(div().max_w(160).truncate().child(folderLabel));
+
+    const branchChip = chip("status-branch", {
+      tooltip: space?.branch ? `Branch ${space.branch} — click to open Git history` : null,
+      onClick: () => {
+        run("layout.select", { stack: "panel-body", child: "git" });
+        run("layout.show", { id: "panel" });
+      },
+    })
+      .child(svg("mods/cognivisor-status/icons/branch.svg").size(11.5).flex_none().text_color(t.muted))
+      .child(div().max_w(160).truncate().child(space?.branch || ""));
+
+    const agentsChip = chip("status-agents", {
+      tooltip: `${agentList.length} ${agentNoun} (${workingCount} working, ${blockedCount} blocked)`,
+    })
+      .child(div().size(6).rounded(3).flex_none().bg(agentDotColor))
+      .child(`${agentList.length} ${agentNoun}`)
+      .when(workingCount > 0, (el) => el.child(div().text_color(t.working).child(`· ${workingCount} working`)))
+      .when(blockedCount > 0, (el) => el.child(div().text_color(t.blocked).child(`· ${blockedCount} blocked`)));
+
+    const logsChip = chip("status-diagnostics", {
+      textColor: diagErrors > 0 ? t.blocked : t.dim,
+      hoverTextColor: diagErrors > 0 ? t.blocked : t.foreground,
+      tooltip: diagTooltip,
+      onClick: (_e, cx) => this.exportDiagnostics(cx),
+    }).child(
+      this.exportingDiagnostics
+        ? "Exporting…"
+        : diagErrors > 0
+          ? `⚠ ${diagErrors} ${diagErrors === 1 ? "error" : "errors"} · Export`
+          : "Logs",
+    );
+
+    const paletteChip = chip("palette", {
+      textColor: t.muted,
+      tooltip: "Open command palette",
+      onClick: () => run("app.palette"),
+    })
+      .child("Palette")
+      .when(Boolean(paletteKey), (el) => el.child(div().text_color(t.dim).child(paletteKey)));
+
     return h_flex()
       .id("cognivisor-status")
       .size_full()
-      .h(28)
-      .px(14)
-      .gap(12)
+      .w_full()
+      .h(26)
+      .px(8)
+      .gap(6)
       .items_center()
       .overflow_hidden()
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
-      .text_size(11.8)
+      .text_size(11)
       .text_color(t.muted)
-      .child(iconLabel("status-machine", space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
-      .when(services.length > 1, (el) => el.child(iconLabel("status-services", "layers", servicesText)))
-      .when(Boolean(space?.branch), (el) => el.child(iconLabel("status-branch", "branch", space.branch)))
+      .child(machineChip)
+      .when(services.length > 0, (el) => el.child(servicesChip))
+      .child(filesChip)
       .child(
         h_flex()
-          .id("status-agents")
+          .ml_auto()
           .flex_none()
-          .gap(6)
           .items_center()
-          .child(div().size(6).rounded(3).flex_none().bg(agentDotColor))
-          .child(`${agentList.length} agents`)
-          .when(needsCount > 0, (el) => el.child(div().text_color(t.blocked).child(`· ${needsCount} needs you`)))
-      )
-      .child(div().flex_1().min_w(0))
-      .child(
-        div()
-          .id("status-diagnostics")
-          .flex_none()
-          .px(6)
-          .py(2)
-          .rounded(4)
-          .text_color(diagErrors > 0 ? t.blocked : t.dim)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(diagErrors > 0 ? t.blocked : t.foreground))
-          .tooltip(diagTooltip)
-          .on_click((_e, cx) => this.exportDiagnostics(cx))
-          .child(
-            this.exportingDiagnostics
-              ? "Exporting…"
-              : diagErrors > 0
-                ? `⚠ ${diagErrors} ${diagErrors === 1 ? "error" : "errors"} · Export`
-                : "Logs"
-          )
-      )
-      .child(
-        div()
-          .id("palette")
-          .flex_none()
-          .px(6)
-          .py(2)
-          .rounded(4)
-          .text_color(t.dim)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => run("app.palette"))
-          .child(this.hint())
+          .gap(5)
+          .when(Boolean(folderLabel), (el) => el.child(folderChip))
+          .when(Boolean(space?.branch), (el) => el.child(branchChip))
+          .child(agentsChip)
+          .child(logsChip)
+          .child(paletteChip),
       );
   }
 }

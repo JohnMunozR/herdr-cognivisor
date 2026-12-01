@@ -13,6 +13,10 @@ import {
   trimCleanly,
   summarizePrompt,
   cleanBranchSlug,
+  resolveCommandShortcut,
+  buildTabContextMenuItems,
+  computeTabContextMenuHeight,
+  shouldConfirmTabClose,
 } from "../mods/cognivisor-tabs/tab-logic.js";
 
 describe("cognivisor-tabs tab-logic", () => {
@@ -142,5 +146,62 @@ describe("cognivisor-tabs tab-logic", () => {
     assert.equal(resolveSpacePanelTarget("git", enabled), "git");
     assert.equal(resolveSpacePanelTarget("unknown", enabled), null);
     assert.equal(resolveSpacePanelTarget(null, enabled), null);
+  });
+
+  test("buildTabContextMenuItems includes split/zoom/close pane actions for viewer and terminal tabs", () => {
+    const keysList = [
+      { section: "global", action: "pane.split:right", keys: "Ctrl+D" },
+      { section: "global", action: "pane.zoom", keys: "Ctrl+Shift+Z" },
+      { section: "global", action: "tab.close", keys: "Ctrl+W" },
+    ];
+
+    // Single mod viewer pane tab (e.g. Markdown / files-search)
+    const singleItems = buildTabContextMenuItems({
+      tabId: "tb-md",
+      spaceId: "sp1",
+      panesList: [{ pane: "p-md", tab: "tb-md", terminal: null, mod: "files-search", focused: true, zoomed: false }],
+      keysList,
+    });
+    assert.deepEqual(
+      singleItems.map((i) => [i.id, i.label, i.command]),
+      [
+        ["rename", "Rename", "tab.rename"],
+        ["new-tab", "New tab", "tab.new"],
+        ["split-right", "Split right", "pane.split"],
+        ["split-down", "Split down", "pane.split"],
+        ["zoom", "Zoom pane", "pane.zoom"],
+        ["close-tab", "Close tab", "tab.close"],
+      ],
+    );
+    assert.equal(singleItems.find((i) => i.id === "split-right")?.shortcut, "Ctrl+D");
+    assert.equal(singleItems.find((i) => i.id === "split-right")?.args?.pane, "p-md");
+    assert.equal(singleItems.find((i) => i.id === "close-tab")?.shortcut, "Ctrl+W");
+    assert.equal(computeTabContextMenuHeight(singleItems), 6 * 28 + 2 * 9 + 12 + 27);
+
+    // Multi-pane zoomed tab adds Close pane and switches Zoom -> Restore pane
+    const splitItems = buildTabContextMenuItems({
+      tabId: "tb-split",
+      spaceId: "sp1",
+      panesList: [
+        { pane: "p1", tab: "tb-split", terminal: "t1", focused: false, zoomed: false },
+        { pane: "p2", tab: "tb-split", terminal: null, mod: "files-search", focused: true, zoomed: true },
+      ],
+      keysList,
+    });
+    assert.equal(splitItems.find((i) => i.id === "zoom")?.label, "Restore pane");
+    assert.equal(splitItems.find((i) => i.id === "zoom")?.icon, "unzoom");
+    assert.equal(splitItems.find((i) => i.id === "close-pane")?.args?.pane, "p2");
+    assert.equal(resolveCommandShortcut(keysList, "pane.zoom", { pane: "p2" }), "Ctrl+Shift+Z");
+  });
+
+  test("shouldConfirmTabClose requires confirmation only when closing the last tab in a space", () => {
+    assert.equal(shouldConfirmTabClose([{ id: "tb1" }]), true);
+    assert.equal(shouldConfirmTabClose([]), true);
+    assert.equal(shouldConfirmTabClose([{ id: "tb1" }, { id: "tb2" }]), false);
+    assert.equal(shouldConfirmTabClose(1), true);
+    assert.equal(shouldConfirmTabClose(0), true);
+    assert.equal(shouldConfirmTabClose(2), false);
+    assert.equal(shouldConfirmTabClose(null), false);
+    assert.equal(shouldConfirmTabClose(undefined), false);
   });
 });

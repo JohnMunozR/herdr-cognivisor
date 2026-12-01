@@ -22,36 +22,35 @@ The architecture of Herdr Cognivisor is governed by requirements for multi-servi
 
 ## Topology
 
-The root UI topology is defined by `layouts/cognivisor.json` (`[[module-layouts]]`), partitioning the desktop window into `#sidebar`, `#work` (`#tabs`, `#work-body` with `#main` + collapsible `#panel` stack), `#status`, and the floating `files-search-win` overlay.
+The root UI topology is defined by `layouts/cognivisor.json` (`[[module-layouts]]`), partitioning the desktop window edge-to-edge with `1px` `border` hairlines into full-width `#tabs` (`36px`), `#workspace` (`#sidebar` + `#work-body` with `#main` and collapsible `#panel` stack), full-width `#status` (`26px`), and the floating `files-search-win` overlay.
 
 ```text
 +------------------------------------------------------------------------------------------------------------+
-|                             Herdr Cognivisor Layout (layouts/cognivisor.json)                              |
-+--------------+-----------------------------------------------------------------------------+---------------+
-|   #sidebar   |  #tabs (42px, mod: cognivisor-tabs — auto-naming, inline rename, toggles)   |               |
-|              +---------------------------------------------------------+-------------------+               |
-| - Spaces     |  #main (Active Agent & Terminal Panes)                  |  #panel-body      |    #panel     |
-| - Agents     |                                                         |  [stack active]   | (Collapsible) |
-| - Footer     |    $ claude "Implement PROJ-412..."                     |  - files-search   |               |
-|              |                                                         |  - changes-review |               |
-|              |    +-------------------------------------------+        |  - git-history    |               |
-|              |    | files-search-win (Ctrl+P / Alt+F)         |        |                   |               |
-|              |    +-------------------------------------------+        |                   |               |
-+--------------+---------------------------------------------------------+-------------------+---------------+
-| #status (28px, mod: cognivisor-status — machine, services · dirty, branch, agents, commands palette hint)  |
+| #tabs (36px full-width, mod: cognivisor-tabs — [|] [::] | flush tabs + ▾ | Search Files Review Git)        |
++------------------+---------------------------------------------------------+-------------------------------+
+| #sidebar (244px) | #main (Edge-to-Edge Active Agent & Terminal Panes)      | #panel-body    #panel         |
+| cognivisor-      | (headerless, radius: 0, 1px split hairlines, veil: 0.25)| [stack active] (Collapsible)  |
+| sidebar          | (split/zoom/close via right-click tab context menu)     | - files-search                |
+| - Header + ×     |                                                         | - changes-review              |
+| - SPACES ▾  +    |   $ claude "Implement PROJ-412..."                      | - git-history                 |
+| - AGENTS ▾  sort |   +-------------------------------------------+         |                               |
+| - Footer (36px)  |   | files-search-win (Ctrl+P / Alt+F)         |         |                               |
+|                  |   +-------------------------------------------+         |                               |
++------------------+---------------------------------------------------------+-------------------------------+
+| #status (26px full-width, mod: cognivisor-status — micro-chips: machine, services, files, path, git, logs) |
 +------------------------------------------------------------------------------------------------------------+
 ```
 
 ### Zone Breakdown
 
-- **`#sidebar`:** Hosts workspace spaces, remote machines, agent roster, and preferences (`workspace-chrome`, `spaces`, `agents`).
-- **`#tabs` (`42px`, `cognivisor-tabs`):** Workspace tab strip with organic auto-naming (Jira key + prompt/branch summary), double-click inline rename, drag reorder, `cognivisor.spacePanels` per-space panel memory, and drawer toggles (`files`, `changes`, `git`).
-- **`#main`:** Primary terminal workspace hosting feature agents (`claude`, `gemini`, `codex`, `opencode`, `pi`, `antigravity`) and reusable single-tab `role: "viewer"` tabs (`files-search`, `changes-review`, `git-history`).
-- **`#panel` / `#panel-body`:** Collapsible mutually exclusive stack hosting:
+- **`#tabs` (`36px` full-width, `cognivisor-tabs`):** Warp-style top bar with `[|]` sidebar toggle, `[::]` quick picker, flush hairline-separated tabs with organic auto-naming (Jira key + prompt/branch summary), double-click inline rename, drag reorder, `cognivisor.spacePanels` per-space panel memory, and drawer toggles (`files`, `changes`, `git`).
+- **`#sidebar` (`244px`, `cognivisor-sidebar`):** Warp Drive-inspired collapsible left drawer hosting header micro-actions, uppercase `SPACES` (worktrees, git ahead/behind, multi-machine grouping), uppercase `AGENTS` (pinned/priority/grouped roster + sub-agents), and a `36px` footer (`Settings`, `+ Machine`).
+- **`#main`:** Headerless edge-to-edge primary terminal workspace (`radius: 0`, `gap: 1px` split dividers, `veil: 0.25` unfocused dimming) hosting feature agents and reusable single-tab `role: "viewer"` tabs (`files-search`, `changes-review`, `git-history`), with pane split/zoom/close controls centralized in `cognivisor-tabs`'s right-click tab menu.
+- **`#panel` / `#panel-body`:** Collapsible flush right-hand mutually exclusive stack hosting:
   - `#files` (`[[submodule-mod-files-search]]`): Session-scoped multi-repo file tree with git status decorators and Search Everywhere overlay (`files-search-win`).
   - `#changes` (`[[submodule-mod-changes-review]]`): Unified origin-branch session diff across only session-touched repositories (distinguished by per-file `[serviceName]` badges without commit pickers or repo filter bars), side-aware inline review notes, commit-resilient per-file `Approve` / `Approved ✓` tracking, and safe dirty-only batch commits.
   - `#git` (`[[submodule-mod-git-history]]`): All-repo (clean + dirty) commit graph, branch/text filters, and modified files driving a reusable `#main` Before/After comparison tab.
-- **`#status` (`28px`, `cognivisor-status`):** Bottom telemetry bar displaying active host, service/dirty counts, active branch, agent summary, and palette shortcut.
+- **`#status` (`26px` full-width, `cognivisor-status`):** Slim bottom micro-chip telemetry bar displaying active host, service/dirty counts, quick `Files` toggle, active folder/branch, agent summary, diagnostics export, and palette shortcut.
 
 ---
 
@@ -69,8 +68,10 @@ herdr-cognivisor/
     ├── files-search/      <- [[submodule-mod-files-search]]: Search Everywhere, interactive File Viewer (`indexer.js`, `symbol-index.js`, `code-viewer.js`, `search-logic.js`, `tree-logic.js`, `session-baseline.js`, synced `shared/` modules)
     ├── changes-review/    <- [[submodule-mod-changes-review]]: Unified origin-branch session diff review & approval (`review-logic.js`, `code-wrap.js`, `code-syntax.js`, `markdown-syntax.js`, `markdown-view-logic.js`, `markdown-view.js`)
     ├── git-history/       <- [[submodule-mod-git-history]]: Topological commit graph & Before/After diff viewer (`graph-logic.js`, `diff-logic.js`, `repo-logic.js`, `code-wrap.js`, `markdown-syntax.js`, `dropdown-logic.js`, `dropdown.js`)
-    ├── cognivisor-tabs/   <- [[submodule-mod-cognivisor-tabs]]: Tab strip, auto-naming, `cognivisor.spacePanels` (`tab-logic.js`)
-    └── cognivisor-status/ <- [[submodule-mod-cognivisor-status]]: Telemetry status bar
+    ├── cognivisor-tabs/    <- [[submodule-mod-cognivisor-tabs]]: Full-width Warp tab bar, sidebar toggle, right-click tab/pane context menu, auto-naming, `cognivisor.spacePanels` (`tab-logic.js`)
+    ├── cognivisor-status/  <- [[submodule-mod-cognivisor-status]]: Full-width `26px` micro-chip telemetry status bar
+    ├── cognivisor-sidebar/ <- [[submodule-mod-cognivisor-sidebar]]: Warp Drive-style left sidebar replacing `workspace-chrome`, `spaces`, and `agents` (`sidebar-logic.js`)
+    └── cognivisor-modals/  <- [[submodule-mod-cognivisor-modals]]: Unified Warp modal, menu, picker, and toast suite (`modals-logic.js`, layout hooks `terminal_menu` & `toast`)
 ```
 
 *(Legacy `mods/cognivisor-flow/` remains unused by `layouts/cognivisor.json` and is removed from `$HERDR_APP_HOME/mods/` during installation alongside obsolete `cognivisor-test` and `cognivisor-ship` directories.)*
@@ -114,6 +115,8 @@ Communication between mods occurs exclusively over Herdr's persisted reactive bu
 | `git-history.activeDiff` | `git-history` | `git-history` | `Record<spaceId, GitDiffViewerState>` | Coordinates the space's single `#main` `git-history` comparison tab (`commitHash`, `openFileKey`, `files`, `diffMode`, `expanded`, `requestSeq`, `ts`). |
 | `git-history.selectedRepo` | `git-history` | `git-history` | `Record<spaceId, { repoRoot: string, ts: number }>` | Persists the selected repository (clean or dirty) per space in `#git`. |
 | `cognivisor.diagnostics` | All active mods | `cognivisor-status` | `{ errorCount: number, lastErrorAt?: number, lastErrorMod?: string, lastErrorEvent?: string, lastErrorSummary?: string, lastExportPath?: string, lastExportAt?: number, ts: number }` | Tracks unread diagnostic errors across mods and last exported JSON report path for one-click status-bar export. |
+| `cognivisor.sidebar` | `cognivisor-sidebar` | `cognivisor-sidebar` | `{ foldedMachines?: Record<string, boolean>, reconnectingMachines?: Record<string, number>, width?: number }` | Persisted sidebar fold/width state replacing `localStorage` in built-in `spaces` / `workspace-chrome`. |
+| `cognivisor.agentsState` | `cognivisor-sidebar` | `cognivisor-sidebar` | `{ sort?: "priority" \| "grouped", changed?: Record<string, number> }` | Persisted agent sort preference and state-transition timestamps replacing `localStorage` in built-in `agents`. |
 
 All bus keys outside mod-private namespaces MUST carry the `cognivisor.*` prefix.
 

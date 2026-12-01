@@ -4,16 +4,16 @@ type: module-design
 status: active
 title: Herdr Cognivisor Layout Definition (layouts/cognivisor.json)
 parent: architecture
-references: [module-mods, submodule-mod-changes-review, submodule-mod-files-search, submodule-mod-git-history, spec-lifecycle]
+references: [module-mods, submodule-mod-changes-review, submodule-mod-files-search, submodule-mod-git-history, submodule-mod-cognivisor-tabs, submodule-mod-cognivisor-status, submodule-mod-cognivisor-sidebar, submodule-mod-cognivisor-modals, spec-lifecycle]
 covers: [layout-tree, panel-stack, workspace-blocks, status-bar]
-tags: [layout, herdr, ui-shell, lifecycle]
+tags: [layout, herdr, ui-shell, lifecycle, warp]
 ---
 
 ## Responsibility
 
-The `module-layouts` defines the declarative user interface tree for Herdr in `layouts/cognivisor.json`. It coordinates the top-level spatial arrangement of the desktop application shell, partitioning screen real estate between the global navigation sidebar (`#sidebar`), organic workspace tabs (`#tabs`), primary terminal execution canvas (`#main`), collapsible multi-service side-panel stack (`#panel`), and telemetry status bar (`#status`).
+The `module-layouts` defines the declarative user interface tree for Herdr in `layouts/cognivisor.json`. It coordinates an edge-to-edge, Warp-inspired desktop workspace partitioned solely by crisp `1px` `border` hairlines: a full-width top tab bar (`#tabs`), a middle workspace row combining the collapsible Warp Drive-style left sidebar (`#sidebar`), primary terminal execution canvas (`#main`), and collapsible multi-service side-panel stack (`#panel`), plus a full-width slim telemetry status bar (`#status`).
 
-In the `cognivisor` layout, the shell chrome and side-panel stack bind natively to the 5 active workspace mods (`[[module-mods]]`, `[[spec-lifecycle]]`): `cognivisor-tabs`, `files-search`, `changes-review`, `git-history`, and `cognivisor-status`.
+In the `cognivisor` layout, the shell chrome, root modal hooks (`terminal_menu`, `toast`), and side-panel stack bind natively to the 7 active workspace mods (`[[module-mods]]`, `[[spec-lifecycle]]`): `cognivisor-tabs`, `cognivisor-sidebar`, `cognivisor-modals`, `files-search`, `changes-review`, `git-history`, and `cognivisor-status`. Pane split, zoom, and close actions are consolidated in `cognivisor-tabs`'s right-click tab context menu rather than an in-pane header overlay.
 
 ## Boundary
 
@@ -24,70 +24,74 @@ In the `cognivisor` layout, the shell chrome and side-panel stack bind natively 
 - **Public surface:**
   - Layout name: `cognivisor` (activated via `herdr-app do layout.switch '{"name":"cognivisor"}'`).
   - Controllable element IDs:
-    - `#sidebar`: Collapsible left navigation drawer.
-    - `#tabs`: Top workspace tab strip (`mod: "cognivisor-tabs"`).
-    - `#main`: Primary terminal pane container.
-    - `#panel`: Collapsible auxiliary side drawer.
+    - `#tabs`: Full-width `36px` top workspace tab strip (`mod: "cognivisor-tabs"`).
+    - `#workspace`: Middle horizontal row housing `#sidebar` and `#work-body`.
+    - `#sidebar`: Collapsible `244px` left navigation drawer (`mod: "cognivisor-sidebar"`).
+    - `#main`: Edge-to-edge headerless primary terminal pane container with `gap: 1`, `radius: 0`, and unfocused `veil: 0.25`.
+    - `#panel`: Collapsible flush right-hand auxiliary drawer.
     - `#panel-body`: Mutually exclusive view stack housing `#files`, `#changes`, and `#git`.
-    - `#status`: Bottom telemetry bar (`mod: "cognivisor-status"`).
+    - `#status`: Full-width `26px` bottom telemetry bar (`mod: "cognivisor-status"`).
   - Command targets:
+    - `layout.show --id sidebar` / `layout.hide --id sidebar` / `layout.resize --id sidebar`
     - `layout.show --id panel` / `layout.hide --id panel`
     - `layout.select --stack panel-body --child files`
     - `layout.select --stack panel-body --child changes`
     - `layout.select --stack panel-body --child git`
 - **Allowed deps:**
-  - Core Herdr built-in mods: `workspace-chrome`, `spaces`, `agents`, `pane`.
-  - Active Cognivisor extension mods (`[[module-mods]]`): `[[submodule-mod-cognivisor-tabs]]`, `[[submodule-mod-files-search]]`, `[[submodule-mod-changes-review]]`, `[[submodule-mod-git-history]]`, `[[submodule-mod-cognivisor-status]]`.
+  - Active Cognivisor extension mods (`[[module-mods]]`): `[[submodule-mod-cognivisor-tabs]]`, `[[submodule-mod-cognivisor-sidebar]]`, `[[submodule-mod-cognivisor-modals]]`, `[[submodule-mod-files-search]]`, `[[submodule-mod-changes-review]]`, `[[submodule-mod-git-history]]`, `[[submodule-mod-cognivisor-status]]`.
+  - Root-level Herdr overlay hooks: `"terminal_menu": "cognivisor-modals"` and `"toast": "cognivisor-modals"`.
+  - Remaining Herdr built-in dialogs invoked for specialized flows (`worktree`, `machine-add`).
 - **Forbidden:**
   - Renaming child block IDs inside `#panel-body` away from `"files"`, `"changes"`, and `"git"` (breaks `cognivisor-tabs` drawer toggles and backwards compatibility with Herdr's core `"files"`/`"changes"` toggle handlers).
   - Removing `"window_drag": true` from `#brand` or `#tabs` (breaks window moving on frameless window managers).
   - Mutating Herdr's shipped immutable layouts (`main.json`, `terminals.json`, `win98.json`).
-  - Hardcoding absolute window coordinates or breaking responsive flex layouts.
+  - Hardcoding absolute window coordinates or hex colors that bypass dynamic `theme()` inheritance.
 
 ## Block Hierarchy
 
-The layout tree forms a strict nested structure:
+The layout tree forms a strict edge-to-edge nested structure:
 
 ```text
-root (row)
-├── sidebar (column, width: 268px, chrome background)
-│   ├── brand (block, height: 46px, mod: workspace-chrome, window_drag)
-│   ├── sidebar-lists (column, flex)
-│   │   ├── spaces (block, weight: 1, min: 90px, mod: spaces)
-│   │   └── agents (block, weight: 1, min: 90px, mod: agents)
-│   └── sidebar-footer (block, height: 69px, mod: workspace-chrome)
-└── work (column, flex)
-    ├── tabs (block, height: 42px, mod: "cognivisor-tabs", window_drag)
-    ├── work-body (row, flex, padding: 8px, gap: 8px)
-    │   ├── main (block, flex, tab: active, pane container)
-    │   └── panel (column, width: 420px, min: 300px, max: 960px, hidden: true)
-    │       └── panel-body (stack, active: "files")
-    │           ├── files (block, mod: "files-search")
-    │           ├── changes (block, mod: "changes-review")
-    │           └── git (block, mod: "git-history")
-    ├── status (block, height: 28px, mod: "cognivisor-status")
-    └── files-indexer (block, height: 0px, mod: "files-search", props: { role: "indexer" })
+root (column, resizable: false, divider: 1px border)
+├── tabs (block, height: 36px, mod: "cognivisor-tabs", window_drag)
+├── workspace (row, flex)
+│   ├── sidebar (column, width: 244px, min: 44px, max: 420px, chrome background, resizable: false)
+│   │   ├── brand (block, height: 56px, mod: "cognivisor-sidebar", props: { role: "header" }, window_drag)
+│   │   ├── sidebar-lists (column, flex)
+│   │   │   ├── spaces (block, weight: 1, min: 90px, mod: "cognivisor-sidebar", props: { role: "spaces" })
+│   │   │   └── agents (block, weight: 1, min: 90px, mod: "cognivisor-sidebar", props: { role: "agents" })
+│   │   └── sidebar-footer (block, height: 36px, mod: "cognivisor-sidebar", props: { role: "footer" })
+│   └── work-body (row, flex, padding: 0, gap: 0)
+│       ├── main (block, flex, tab: active, background: border, pane gap: 1px, radius: 0, veil: 0.25, headerless)
+│       └── panel (column, width: 420px, min: 300px, max: 960px, hidden: true)
+│           └── panel-body (stack, active: "files")
+│               ├── files (block, mod: "files-search")
+│               ├── changes (block, mod: "changes-review")
+│               └── git (block, mod: "git-history")
+├── status (block, height: 26px, mod: "cognivisor-status")
+└── files-indexer (block, height: 0px, mod: "files-search", props: { role: "indexer" })
 ```
 
 ### Detailed Component Roles
 
 | Block ID | Container Type | Dimensions | Attached Mod / Role |
 | :--- | :--- | :--- | :--- |
-| `root` | `row` | Full window | Top-level canvas container with traffic light offsets `[12, 16]` |
-| `sidebar` | `column` | `px: 268` (44-480 bounds) | Host for workspace switcher, agent roster, and system controls |
-| `brand` | `block` | `px: 46` | Application brand icon and draggable title region |
-| `spaces` | `block` | `weight: 1`, `min: 90` | Active workspace list and space switcher |
-| `agents` | `block` | `weight: 1`, `min: 90` | Active subagent roster, status indicators, and process monitors |
-| `sidebar-footer` | `block` | `px: 69` | Preferences, layout switchers, and profile status |
-| `tabs` | `block` | `px: 42` | `cognivisor-tabs` — workspace tab bar, auto-naming, inline rename, `files`/`changes`/`git` toggles, `cognivisor.spacePanels` sync, and window drag |
-| `work-body` | `row` | Flex remaining | Horizontal split containing main terminal canvas and side drawer |
-| `main` | `block` | Flex 1 | Primary active terminal and split panes with rounded corners and focus borders |
-| `panel` | `column` | `px: 420` (300-960 bounds) | Collapsible side panel drawer (defaults to `hidden: true`) |
+| `root` | `column` | Full window | Top-level frameless container (`titlebar: "none"`, `traffic_lights: [12, 12]`, `divider: 1px border`) |
+| `tabs` | `block` | `px: 36` | `cognivisor-tabs` — full-width Warp top bar with sidebar toggle, quick picker, flush hairline-separated tabs, `+ ▾`, `Files`/`Review`/`Git` toggles, and window drag |
+| `workspace` | `row` | Flex remaining | Middle horizontal split containing `#sidebar` and `#work-body` |
+| `sidebar` | `column` | `px: 244` (44-420 bounds) | Collapsible left drawer hosting `cognivisor-sidebar` roles |
+| `brand` | `block` | `px: 56` | `cognivisor-sidebar` (`role: "header"`) — micro-icon strip, sidebar close `×`, title, and window drag |
+| `spaces` | `block` | `weight: 1`, `min: 90` | `cognivisor-sidebar` (`role: "spaces"`) — uppercase `SPACES` section, worktrees, multi-machine switcher |
+| `agents` | `block` | `weight: 1`, `min: 90` | `cognivisor-sidebar` (`role: "agents"`) — uppercase `AGENTS` section, priority/grouped roster, sub-agents |
+| `sidebar-footer` | `block` | `px: 36` | `cognivisor-sidebar` (`role: "footer"`) — compact Settings and Add Machine controls |
+| `work-body` | `row` | Flex remaining (`padding: 0`, `gap: 0`) | Edge-to-edge split containing primary terminal canvas and flush right drawer |
+| `main` | `block` | Flex 1 | Headerless primary active terminal and split panes (`radius: 0`, `gap: 1`, `veil: 0.25`; split/zoom/close via tab right-click menu) |
+| `panel` | `column` | `px: 420` (300-960 bounds) | Collapsible flush side panel drawer (defaults to `hidden: true`) |
 | `panel-body` | `stack` | 100% of panel | Mutually exclusive stack switching between `#files`, `#changes`, and `#git` |
-| `files` | `block` | Stack item | Renders `files-search` in docked file-tree mode |
-| `changes` | `block` | Stack item | Renders `changes-review` per-service diff, checklist, and `Checks` inspector |
+| `files` | `block` | Stack item | Renders `files-search` in flush docked file-tree mode |
+| `changes` | `block` | Stack item | Renders `changes-review` per-service diff, checklist, and commit drawer |
 | `git` | `block` | Stack item | Renders `git-history` topological commit graph and per-commit modified files inspector |
-| `status` | `block` | `px: 28` | Bottom telemetry bar rendering `cognivisor-status` |
+| `status` | `block` | `px: 26` | Full-width bottom telemetry bar rendering `cognivisor-status` micro-chips |
 | `files-indexer` | `block` | `px: 0` | Headless `files-search` (`props.role = "indexer"`) agent-gated workspace file+directory indexer |
 
 ## Invariants
@@ -98,7 +102,7 @@ root (row)
    `#panel-body` MUST remain `type: "stack"`. Only one child view is mounted and rendered at any given moment, conserving rendering cycles and GPU resources.
 3. **Zero-Height Headless Indexer Slot:**
    `#files-indexer` (`px: 0`, `mod: "files-search"`, `props: { role: "indexer" }`) MUST stay visible in layout terms (`hidden` omitted) so the agent-gated workspace indexer runs even while `#panel` starts collapsed (`hidden: true`).
-4. **Pane Header and Frame Contract:**
-   The `#main` block MUST declare `lone: true` and retain its header configuration targeting the `pane` mod (`reveal: "always"`, `height: 30`) to render terminal breadcrumbs, close buttons, and process status indicators across agent and service-runner splits.
+4. **Headerless Edge-to-Edge Pane Frame Contract:**
+   The `#main` block MUST declare `lone: true`, `radius: 0`, `gap: 1`, `veil: 0.25`, and omit `pane.header` so both terminal/agent panes and file/diff viewer tabs remain completely unobstructed edge-to-edge while pane split, zoom, and close actions are accessed consistently from `cognivisor-tabs`'s right-click tab context menu.
 5. **Frameless Drag Compliance:**
    `titlebar: "none"` requires that `#brand` and `#tabs` specify `"window_drag": true`, ensuring smooth window movement across Linux/Wayland, X11, Windows, and macOS compositors without native decoration borders.
