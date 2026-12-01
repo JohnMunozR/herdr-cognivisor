@@ -61,6 +61,18 @@ import {
   filterSessionDirtyEntries,
 } from "./session-baseline.js";
 import {
+  READ_GIT_FLAGS,
+  MAX_SIBLING_HEAD_PROBES,
+  inspectLocalGitWorktreeMeta,
+  readLocalLinkedWorktrees,
+  resolveSessionWorktreeBindings,
+  readLocalGitHeadBranch,
+  collectActiveFeatureBranches,
+  selectSnapshotCandidateRepos,
+  selectRelevantDeferredRepos,
+  runWithConcurrency,
+} from "./session-repos-logic.js";
+import {
   asPlainObject,
   syncSpaceAgentTabs,
   location,
@@ -768,12 +780,89 @@ export class PanelController {
         const cacheKey = `${cwd}|${on || ""}|${extraCwds.slice().sort().join(",")}`;
         let candidateServices;
         if (!force && this.candidateCache && this.candidateCache.key === cacheKey && (now - this.candidateCache.ts) < REPO_CACHE_TTL_MS) {
-          candidateServices = this.candidateCache.services;
+          candidateServices = this.candidateCache.services.map(s => ({ ...s }));
         } else {
           candidateServices = await discoverRepos(cwd, on, isWindows, extraCwds);
           if (!this.current(context)) return;
-          this.candidateCache = { key: cacheKey, services: candidateServices, ts: Date.now() };
+          this.candidateCache = { key: cacheKey, services: candidateServices.map(s => ({ ...s })), ts: Date.now() };
         }
+
+        const normCwd = normPathStr(cwd);
+        const cmpCwd = normCmpStr(normCwd, isWindows);
+        const preFlows = safeReadFlows();
+        const preFlowObj = activeTabId ? asPlainObject(preFlows[activeTabId]) : {};
+        const prevSessionReposList = Array.isArray(preFlowObj.sessionRepos) ? preFlowObj.sessionRepos : [];
+
+        // Zero-git local worktree isolation honoring per-tab `worktreeBindings` & `pane.cwd`
+        // so shadowed main repositories never leak into Files when a tab works inside a worktree.
+        const linkedWorktreesByMain = new Map();
+        let workspaceWorktreeMeta = { isWorktree: false, mainRepoRoot: normCwd, worktreeName: "", worktreeGitDir: "" };
+        if (!on && cwd) {
+          workspaceWorktreeMeta = await inspectLocalGitWorktreeMeta(cwd, fsPromises);
+          if (!this.current(context)) return;
+          const wsMainRoot = workspaceWorktreeMeta.isWorktree ? workspaceWorktreeMeta.mainRepoRoot : normCwd;
+          if (wsMainRoot) {
+            const wtList = await readLocalLinkedWorktrees(wsMainRoot, fsPromises).catch(() => []);
+            if (!this.current(context)) return;
+            if (wtList.length > 0) {
+              linkedWorktreesByMain.set(normCmpStr(wsMainRoot, isWindows), wtList);
+              const candByCmp = new Map(candidateServices.map(s => [normCmpStr(s.root, isWindows), s]));
+              for (const wt of wtList) {
+                const cmpWt = normCmpStr(wt.root, isWindows);
+                if (!cmpWt) continue;
+                const existing = candByCmp.get(cmpWt);
+                if (existing) {
+                  existing.isWorktree = true;
+                  existing.mainRepoRoot = wt.mainRepoRoot;
+                  if (!existing.branch && wt.branch) existing.branch = wt.branch;
+                } else {
+                  const isInsideWs = isSameOrChildPath(wt.root, normCwd, isWindows);
+                  const relPath = isInsideWs && cmpWt !== cmpCwd ? wt.root.slice(normCwd.length + 1) : "";
+                  const wtSvc = {
+                    id: relPath || `../${wt.name}`,
+                    name: wt.name,
+                    relPath,
+                    root: wt.root,
+                    isSibling: !isInsideWs,
+                    isWorktree: true,
+                    mainRepoRoot: wt.mainRepoRoot,
+                    branch: wt.branch || "",
+                  };
+                  candidateServices.push(wtSvc);
+                  candByCmp.set(cmpWt, wtSvc);
+                }
+              }
+            }
+          }
+        }
+
+        const {
+          activeWorktreeRoots,
+          shadowedMainRoots,
+        } = resolveSessionWorktreeBindings({
+          workspaceRoot: cwd,
+          paneCwds: extraCwds,
+          linkedWorktreesByMain,
+          workspaceWorktreeMeta,
+          persistedBindings: asPlainObject(preFlowObj.worktreeBindings),
+          sessionStartedAt: Number(preFlowObj.sessionStartedAt || preFlowObj.createdAt || 0),
+          isWindows,
+        });
+
+        // Two-phase targeted git status: inspect ONLY current workspace/worktree, active tab paneCwds,
+        // and previously attributed sessionRepos in Phase 1; probe deferred siblings with zero-git
+        // `.git/HEAD` reads in Phase 2 ONLY for matching non-base feature branches.
+        const {
+          primary: primaryTargets,
+          deferred: deferredCandidates,
+        } = selectSnapshotCandidateRepos(candidateServices, {
+          workspaceRoot: cwd,
+          paneCwds: extraCwds,
+          sessionRepos: prevSessionReposList,
+          activeWorktreeRoots,
+          shadowedMainRoots,
+          isWindows,
+        });
 
         const marks = {};
         const dirCounts = {};
@@ -782,11 +871,11 @@ export class PanelController {
         const serviceAhead = {};
         const serviceBranches = {};
 
-        const statusResults = await runInBatches(candidateServices, GIT_STATUS_CONCURRENCY, async s => {
+        const inspectServiceStatus = async (s) => {
           if (!this.current(context)) return null;
           const res = await exec(
             "git",
-            ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "status", "--porcelain=v1", "-b", "-z", "--no-renames", "--untracked-files=normal"],
+            [...READ_GIT_FLAGS, "status", "--porcelain=v1", "-b", "-z", "--no-renames", "--untracked-files=normal"],
             { cwd: s.root, on }
           ).catch(() => null);
           let branch = "";
@@ -809,12 +898,58 @@ export class PanelController {
             }
           }
           return { service: s, branch, fileEntries, ahead };
-        }, () => !this.current(context));
+        };
 
+        const primaryStatusResults = await runInBatches(
+          primaryTargets,
+          GIT_STATUS_CONCURRENCY,
+          inspectServiceStatus,
+          () => !this.current(context),
+        );
         if (!this.current(context)) return;
-        const validStatusResults = statusResults.filter(Boolean);
 
-        const normCwd = normPathStr(cwd);
+        let deferredStatusResults = [];
+        if (deferredCandidates.length > 0 && !on) {
+          const primaryActiveBranches = collectActiveFeatureBranches(primaryStatusResults.filter(Boolean), {
+            workspaceRoot: cwd,
+            paneCwds: extraCwds,
+            activeWorktreeRoots,
+            isWindows,
+          });
+          if (primaryActiveBranches.size > 0) {
+            const probeSlice = deferredCandidates.slice(0, MAX_SIBLING_HEAD_PROBES);
+            const probedList = await runWithConcurrency(
+              probeSlice,
+              16,
+              (svc) => readLocalGitHeadBranch(svc?.root, fsPromises),
+              () => !this.current(context),
+            );
+            if (!this.current(context)) return;
+            const probedBranches = new Map();
+            for (let i = 0; i < probeSlice.length; i += 1) {
+              if (probedList[i] && probeSlice[i]?.root) {
+                probedBranches.set(normCmpStr(probeSlice[i].root, isWindows), probedList[i]);
+              }
+            }
+            const relevantDeferred = selectRelevantDeferredRepos(deferredCandidates, {
+              activeFeatureBranches: primaryActiveBranches,
+              probedBranches,
+              isWindows,
+            });
+            if (relevantDeferred.length > 0) {
+              deferredStatusResults = await runInBatches(
+                relevantDeferred,
+                GIT_STATUS_CONCURRENCY,
+                inspectServiceStatus,
+                () => !this.current(context),
+              );
+              if (!this.current(context)) return;
+            }
+          }
+        }
+
+        const validStatusResults = [...primaryStatusResults, ...deferredStatusResults].filter(Boolean);
+
         const prevBus = shared("cognivisor.services");
         const normBusRoot = prevBus?.workspaceRoot ? normPathStr(prevBus.workspaceRoot) : "";
         const prevByRoot = new Map();
@@ -1077,7 +1212,9 @@ export class PanelController {
           }
 
           cacheSessionBaseline(activeTabId, sessionBaseline);
-          const sessionRepos = enrichedServices.map(s => normPathStr(s.root)).filter(Boolean);
+          const sessionRepos = enrichedServices
+            .map(s => normPathStr(s.root))
+            .filter(r => Boolean(r) && !shadowedMainRoots.has(normCmpStr(r, isWindows)));
           const rawLatestFlows = safeReadFlows();
           const liveTabIdsForCompact = new Set();
           for (const sp of spaces() || []) {
@@ -1690,8 +1827,8 @@ export class PanelController {
           .child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child(this.root?.split(/[\\/]/).filter(Boolean).pop() || this.root || ""))
           .child(this.button("files-search-btn", svg("mods/files-search/search.svg").size(13), () => this.openSearchOverlay()))
       )
-      // Compact horizontal scrollable service quick-filter bar
-      .when(Boolean(this.services?.length > 1 || (this.serviceFilter && this.serviceFilter !== "all")), el =>
+      // Compact horizontal scrollable service quick-filter bar (only when multiple repos or a session-modified sibling exist)
+      .when(Boolean(this.services?.length > 1 || this.services?.some(s => s?.isSibling) || (this.serviceFilter && this.serviceFilter !== "all")), el =>
         el.child(
           h_flex()
             .h(26)

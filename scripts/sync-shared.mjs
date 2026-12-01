@@ -48,6 +48,14 @@ const SHARED_TARGETS = [
     ],
   },
   {
+    source: "shared/session-repos-logic.js",
+    targets: [
+      "mods/files-search/session-repos-logic.js",
+      "mods/changes-review/session-repos-logic.js",
+      "mods/git-history/session-repos-logic.js",
+    ],
+  },
+  {
     source: "shared/dropdown-logic.js",
     targets: [
       "mods/files-search/dropdown-logic.js",

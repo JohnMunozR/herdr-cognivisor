@@ -11,6 +11,7 @@ import {
   InputState,
   Input,
 } from "gpui-base";
+import * as fsPromises from "fs/promises";
 import { readdir, exists } from "fs/promises";
 import { join } from "path";
 import {
@@ -37,6 +38,12 @@ import {
   filterCommits,
   formatRelativeTime,
 } from "./graph-logic.js";
+import {
+  inspectLocalGitWorktreeMeta,
+  readLocalLinkedWorktrees,
+  resolveSessionWorktreeBindings,
+  selectVisibleSessionRepoRoots,
+} from "./session-repos-logic.js";
 import {
   MAX_VIEWER_DIFF_LINES,
   DEFAULT_SBS_PAGE_ROWS,
@@ -473,18 +480,6 @@ async function discoverRepoRoots(workspaceRoot, on, isWindows = false, extraCwds
       if (top && top.code === 0 && top.stdout.trim()) {
         addUnique(top.stdout.trim());
       }
-    }
-  }
-
-  const isSingleRepoRoot =
-    repoPaths.length === 1 &&
-    normWorkspace &&
-    isSameOrChildPath(normWorkspace, repoPaths[0], isWindows);
-  if (isSingleRepoRoot) {
-    const parentDir = getParentDir(repoPaths[0]);
-    if (parentDir && !isHomeDirectoryRoot(parentDir, on, getSafeAppHome(), isWindows)) {
-      const siblings = await scanRoot(parentDir, false);
-      for (const s of siblings) addUnique(s);
     }
   }
 
@@ -1172,12 +1167,14 @@ export default class GitHistory extends View {
     this.hasLoadedOnce = true;
     const gen = ++this.repoDiscoverGen;
     const allPanesList = panes() || [];
-    const spaceTabs = new Set((loc.space?.tabs || []).map((t) => t.id));
+    const activeTabId = loc.tabId || loc.space?.tabs?.find((t) => t.active)?.id || null;
     const extraCwds = Array.from(
       new Set(
         [
           loc.paneCwd,
-          ...allPanesList.filter((p) => p?.cwd && spaceTabs.has(p.tab)).map((p) => p.cwd),
+          ...(activeTabId
+            ? allPanesList.filter((p) => p?.cwd && p.tab === activeTabId).map((p) => p.cwd)
+            : []),
         ].filter(Boolean)
       )
     );
@@ -1204,25 +1201,65 @@ export default class GitHistory extends View {
           this.repoCache = { key: cacheKey, roots: discoveredRoots.slice(), ts: Date.now() };
         }
 
-        // Also include any candidate roots already discovered by cognivisor.services for the same workspace
-        const freshBus = shared("cognivisor.services");
-        if (
-          freshBus &&
-          normPathStr(freshBus.workspaceRoot) === normPathStr(loc.cwd) &&
-          Array.isArray(freshBus.candidates)
-        ) {
-          for (const cand of freshBus.candidates) {
-            const normCand = normPathStr(cand?.root);
-            if (
-              normCand &&
-              !discoveredRoots.some((r) => normCmpStr(r, this.isWindows) === normCmpStr(normCand, this.isWindows))
-            ) {
-              discoveredRoots.push(normCand);
+        // Resolve per-tab worktree bindings (zero-git local inspection) so `#git-repo-dropdown`
+        // shows ONLY the current repo (or active worktree) + repositories modified in this session.
+        const flowsMap = readPlainObject(shared("cognivisor.flows"));
+        const activeFlow = activeTabId ? readPlainObject(flowsMap[activeTabId]) : {};
+        const flowSessionRepos = Array.isArray(activeFlow.sessionRepos) ? activeFlow.sessionRepos : [];
+        const linkedWorktreesByMain = new Map();
+        let workspaceWorktreeMeta = { isWorktree: false, mainRepoRoot: normPathStr(loc.cwd), worktreeName: "", worktreeGitDir: "" };
+        if (!loc.on && loc.cwd) {
+          workspaceWorktreeMeta = await inspectLocalGitWorktreeMeta(loc.cwd, fsPromises);
+          if (gen !== this.repoDiscoverGen || buildContextKey() !== ctxKey) return;
+          const wsMainRoot = workspaceWorktreeMeta.isWorktree ? workspaceWorktreeMeta.mainRepoRoot : normPathStr(loc.cwd);
+          if (wsMainRoot) {
+            const wtList = await readLocalLinkedWorktrees(wsMainRoot, fsPromises).catch(() => []);
+            if (gen !== this.repoDiscoverGen || buildContextKey() !== ctxKey) return;
+            if (wtList.length > 0) {
+              linkedWorktreesByMain.set(normCmpStr(wsMainRoot, this.isWindows), wtList);
             }
           }
         }
+        const {
+          activeBindings,
+          activeWorktreeRoots,
+          shadowedMainRoots,
+        } = resolveSessionWorktreeBindings({
+          workspaceRoot: loc.cwd,
+          paneCwds: extraCwds,
+          linkedWorktreesByMain,
+          workspaceWorktreeMeta,
+          persistedBindings: readPlainObject(activeFlow.worktreeBindings),
+          sessionStartedAt: Number(activeFlow.sessionStartedAt || activeFlow.createdAt || 0),
+          isWindows: this.isWindows,
+        });
 
-        const mergedRepos = mergeDiscoveredWithServices(discoveredRoots, freshBus, loc.spaceId || "default");
+        const freshBus = shared("cognivisor.services");
+        const busMatchesWorkspace = Boolean(
+          freshBus &&
+          normCmpStr(freshBus.workspaceRoot, this.isWindows) === normCmpStr(loc.cwd, this.isWindows) &&
+          (!activeTabId || !freshBus.tabId || freshBus.tabId === activeTabId)
+        );
+        const busSessionServices = busMatchesWorkspace && Array.isArray(freshBus.services)
+          ? freshBus.services.filter((s) => s?.root && !shadowedMainRoots.has(normCmpStr(s.root, this.isWindows)))
+          : [];
+
+        const visibleRoots = selectVisibleSessionRepoRoots({
+          workspaceRoot: loc.cwd,
+          discoveredRoots,
+          paneCwds: extraCwds,
+          sessionServices: busSessionServices,
+          sessionRepos: flowSessionRepos,
+          activeBindings,
+          activeWorktreeRoots,
+          shadowedMainRoots,
+          isWindows: this.isWindows,
+        });
+
+        const scopedBus = busMatchesWorkspace
+          ? { ...freshBus, services: busSessionServices }
+          : null;
+        const mergedRepos = mergeDiscoveredWithServices(visibleRoots, scopedBus, loc.spaceId || "default");
         if (gen !== this.repoDiscoverGen || buildContextKey() !== ctxKey) return;
 
         this.repos = mergedRepos;
