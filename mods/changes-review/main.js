@@ -48,6 +48,11 @@ import {
   DEFAULT_GIT_EXEC_TIMEOUT_MS,
   DEFAULT_HC_READ_TIMEOUT_MS,
   DEFAULT_REFRESH_WATCHDOG_MS,
+  MAX_SIBLING_HEAD_PROBES,
+  readLocalGitHeadBranch,
+  runWithConcurrency,
+  selectSnapshotCandidateRepos,
+  selectRelevantDeferredRepos,
   raceWithTimeout,
   formatRefreshTimeoutError,
   mergeBusCandidateServices,
@@ -212,7 +217,7 @@ function getLiveTabIdsSet() {
   return ids;
 }
 
-async function peekExistingSessionBaseline(sessionTabId, workspaceRoot, tabTermAddrs = [], cx = null) {
+async function peekExistingSessionBaseline(sessionTabId, workspaceRoot, tabTermAddrs = [], cx = null, readTranscript = null) {
   if (!sessionTabId) return null;
   const normWs = normPathStr(workspaceRoot || "");
   const flows = safeReadFlows();
@@ -254,10 +259,11 @@ async function peekExistingSessionBaseline(sessionTabId, workspaceRoot, tabTermA
       return { baseline: fromTab, dirtyChanged: false };
     }
     if (Array.isArray(tabTermAddrs) && tabTermAddrs.length > 0) {
-      const reads = await Promise.all(
-        tabTermAddrs.slice(0, 2).map((addr) => hcReadBounded(["read", "--lines", "100", addr], cx))
-      );
-      const transcript = reads.map(extractHcReadText).filter(Boolean).join("\n");
+      const transcript = typeof readTranscript === "function"
+        ? await readTranscript()
+        : (await Promise.all(
+            tabTermAddrs.slice(0, 2).map((addr) => hcReadBounded(["read", "--lines", "100", addr], cx))
+          )).map(extractHcReadText).filter(Boolean).join("\n");
       const resumeKey = extractResumeKeyFromTranscript(transcript, workspaceRoot);
       if (resumeKey) {
         const fromResume = await readDiskSessionBaseline(
@@ -279,7 +285,7 @@ async function peekExistingSessionBaseline(sessionTabId, workspaceRoot, tabTermA
   return null;
 }
 
-async function resolveOrInitSessionBaseline(sessionTabId, serviceResults, tabTermAddrs, workspaceRoot, preloaded = null, cx = null) {
+async function resolveOrInitSessionBaseline(sessionTabId, serviceResults, tabTermAddrs, workspaceRoot, preloaded = null, cx = null, readTranscript = null) {
   if (!sessionTabId) return { baseline: null, isFresh: false, anchored: false, dirtyChanged: false, primaryBranch: "" };
   const normWs = normPathStr(workspaceRoot || "");
   const isWinWs = /^[a-zA-Z]:\//.test(normWs) || /^[a-zA-Z]:$/.test(normWs);
@@ -291,7 +297,7 @@ async function resolveOrInitSessionBaseline(sessionTabId, serviceResults, tabTer
     new Set((serviceResults || []).map((r) => String(r.branch || r.service?.branch || "").trim()).filter(Boolean))
   );
 
-  const existingHit = preloaded || await peekExistingSessionBaseline(sessionTabId, workspaceRoot, tabTermAddrs, cx);
+  const existingHit = preloaded || await peekExistingSessionBaseline(sessionTabId, workspaceRoot, tabTermAddrs, cx, readTranscript);
   if (existingHit?.baseline) {
     return {
       baseline: existingHit.baseline,
@@ -306,10 +312,11 @@ async function resolveOrInitSessionBaseline(sessionTabId, serviceResults, tabTer
   const appHomeDir = getSafeAppHome();
   let resumeKey = "";
   if (appHomeDir && Array.isArray(tabTermAddrs) && tabTermAddrs.length > 0) {
-    const reads = await Promise.all(
-      tabTermAddrs.slice(0, 2).map((addr) => hcReadBounded(["read", "--lines", "100", addr], cx))
-    );
-    const transcript = reads.map(extractHcReadText).filter(Boolean).join("\n");
+    const transcript = typeof readTranscript === "function"
+      ? await readTranscript()
+      : (await Promise.all(
+          tabTermAddrs.slice(0, 2).map((addr) => hcReadBounded(["read", "--lines", "100", addr], cx))
+        )).map(extractHcReadText).filter(Boolean).join("\n");
     resumeKey = extractResumeKeyFromTranscript(transcript, workspaceRoot);
     if (resumeKey) {
       const fromResume = await readDiskSessionBaseline(
@@ -839,6 +846,9 @@ export default class ChangesReview extends View {
     this.watchedRoots = new Map();
     this.watchDebounceTask = null;
     this.candidateCache = null;
+    this.baseRefCache = new Map();
+    this.activeRefreshCount = 0;
+    this.lastTimeoutAt = 0;
     this.lastTranscriptScan = { ts: 0, sig: "", text: "" };
     this.lastConsumedBusTs = 0;
     this.lastConsumedBusSig = "";
@@ -1711,6 +1721,7 @@ export default class ChangesReview extends View {
       } finally {
         this.busy = false;
         this.candidateCache = null;
+        this.baseRefCache.clear();
         this.refresh(cx, { force: true });
         cx.notify();
       }
@@ -1850,7 +1861,8 @@ export default class ChangesReview extends View {
     const on = loc.on;
     const force = Boolean(opts?.force);
 
-    if (context !== this.context) {
+    const contextChanged = context !== this.context;
+    if (contextChanged) {
       this.context = context;
       this.workspaceRoot = workspaceRoot;
       this.root = workspaceRoot;
@@ -1865,6 +1877,8 @@ export default class ChangesReview extends View {
       this.panelNote = null;
       this.stopAllWatchers();
       this.candidateCache = null;
+      this.baseRefCache.clear();
+      this.lastTimeoutAt = 0;
       this.lastTranscriptScan = { ts: 0, sig: "", text: "" };
       this.lastConsumedBusTs = 0;
       this.lastConsumedBusSig = "";
@@ -1900,6 +1914,24 @@ export default class ChangesReview extends View {
       this.lastConsumedBusSig = bus.sig || String(bus.ts);
     } else if (bus?.sig) {
       this.lastConsumedBusSig = bus.sig;
+    }
+
+    // Prevent zombie refresh pile-up on automatic triggers while a prior timed-out refresh is
+    // still unwinding, or immediately after a watchdog timeout. Explicit `force` (Retry/reload)
+    // and workspace/tab context switches always run immediately.
+    if (!force && !contextChanged) {
+      if (this.activeRefreshCount > 0) {
+        if (opts?.fromWatch) this.pendingRefresh = true;
+        return;
+      }
+      if (this.lastTimeoutAt > 0 && (Date.now() - this.lastTimeoutAt) < 10_000) {
+        return;
+      }
+    }
+    if (force) {
+      this.lastTimeoutAt = 0;
+      this.candidateCache = null;
+      this.baseRefCache.clear();
     }
 
     const busFresh = Boolean(
@@ -1939,6 +1971,7 @@ export default class ChangesReview extends View {
         const stalledPhase = this.refreshPhase || "refresh";
         this.refreshGen += 1;
         this.loading = false;
+        this.lastTimeoutAt = Date.now();
         const msg = formatRefreshTimeoutError(stalledPhase, DEFAULT_REFRESH_WATCHDOG_MS);
         this.error = msg;
         this.logger?.error("review.refreshTimeout", new Error(msg), {
@@ -1957,6 +1990,7 @@ export default class ChangesReview extends View {
       : [];
     const tabPaneCwds = extraCwds;
     const tabFlowObj = sessionTabId && safeReadFlows()[sessionTabId];
+    const prevSessionReposList = Array.isArray(tabFlowObj?.sessionRepos) ? tabFlowObj.sessionRepos : [];
     const tabTermAddrs = sessionTabId
       ? Array.from(
           new Set([
@@ -1967,8 +2001,30 @@ export default class ChangesReview extends View {
         )
       : [];
 
+    this.activeRefreshCount += 1;
     cx.spawn(async (cx) => {
       try {
+        let sessionTranscriptLoaded = false;
+        let sessionTranscriptText = "";
+        const ensureSessionTranscript = async (phaseName = "transcript") => {
+          if (sessionTranscriptLoaded) return sessionTranscriptText;
+          sessionTranscriptLoaded = true;
+          if (!tabTermAddrs.length) return "";
+          const trSig = "tab::" + tabTermAddrs.join(",");
+          const nowTs = Date.now();
+          if (!force && this.lastTranscriptScan && this.lastTranscriptScan.sig === trSig && (nowTs - this.lastTranscriptScan.ts) < TRANSCRIPT_THROTTLE_MS) {
+            sessionTranscriptText = this.lastTranscriptScan.text;
+            return sessionTranscriptText;
+          }
+          this.refreshPhase = phaseName;
+          const reads = await Promise.all(
+            tabTermAddrs.slice(0, 3).map((addr) => hcReadBounded(["read", "--lines", "180", addr], cx))
+          );
+          sessionTranscriptText = reads.map(extractHcReadText).filter(Boolean).join("\n").replace(/\\/g, "/");
+          this.lastTranscriptScan = { sig: trSig, ts: nowTs, text: sessionTranscriptText };
+          return sessionTranscriptText;
+        };
+
         let candidateServices;
         const usingBusCandidates = Boolean(busFresh && Array.isArray(bus?.candidates) && bus.candidates.length > 0);
         if (usingBusCandidates) {
@@ -1999,24 +2055,95 @@ export default class ChangesReview extends View {
         // Pre-load existing session baseline so snapshots receive startHead & dirtyFiles upfront.
         this.refreshPhase = "baseline-peek";
         const preloadedBaseline = sessionTabId
-          ? await peekExistingSessionBaseline(sessionTabId, workspaceRoot, tabTermAddrs, cx)
+          ? await peekExistingSessionBaseline(
+              sessionTabId,
+              workspaceRoot,
+              tabTermAddrs,
+              cx,
+              () => ensureSessionTranscript("baseline-peek"),
+            )
           : null;
         if (isStale()) return;
 
-        this.refreshPhase = "snapshots";
-        const serviceResults = [];
+        // Two-phase targeted snapshotting:
+        // Phase 1 snapshots ONLY active primary targets (workspaceRoot repo, active tab panes,
+        // previously touched sessionRepos, or small container workspaces). Untouched sibling
+        // repos in a shared parent directory NEVER spawn `git` unless matched in Phase 2.
+        const { primary: primaryTargets, deferred: deferredCandidates } = selectSnapshotCandidateRepos(
+          candidateServices,
+          {
+            workspaceRoot,
+            paneCwds: tabPaneCwds,
+            sessionRepos: prevSessionReposList,
+            isWindows,
+          },
+        );
+
         const SNAPSHOT_CONCURRENCY = 4;
-        for (let i = 0; i < candidateServices.length; i += SNAPSHOT_CONCURRENCY) {
-          const batch = candidateServices.slice(i, i + SNAPSHOT_CONCURRENCY);
-          const batchRes = await Promise.all(
-            batch.map((service) => {
-              const baselineRepo = findBaselineRepoEntry(preloadedBaseline?.baseline?.repos, service?.root, isWindows);
-              return loadServiceSessionSnapshot(service, on, { baselineRepo });
-            })
-          );
-          if (isStale()) return;
-          for (const item of batchRes) serviceResults.push(item);
+        const snapshotService = (service) => {
+          const baselineRepo = findBaselineRepoEntry(preloadedBaseline?.baseline?.repos, service?.root, isWindows);
+          return loadServiceSessionSnapshot(service, on, {
+            baselineRepo,
+            isStale,
+            baseRefCache: this.baseRefCache,
+            bypassBaseRefCache: force,
+          });
+        };
+
+        this.refreshPhase = "snapshots";
+        const primaryResults = primaryTargets.length > 0
+          ? await runWithConcurrency(primaryTargets, SNAPSHOT_CONCURRENCY, snapshotService, isStale)
+          : [];
+        if (isStale()) return;
+
+        // Phase 2: filter deferred sibling repositories using zero-git signals (agent transcript
+        // mentions + direct `.git/HEAD` branch reads when on a non-base feature branch).
+        let relevantDeferred = [];
+        let deferredResults = [];
+        if (deferredCandidates.length > 0) {
+          const primaryActiveBranches = collectActiveFeatureBranches(primaryResults, {
+            workspaceRoot,
+            paneCwds: tabPaneCwds,
+            isWindows,
+          });
+          let probeTranscript = "";
+          if (tabTermAddrs.length > 0) {
+            probeTranscript = await ensureSessionTranscript("sibling-probe");
+            if (isStale()) return;
+          }
+          const probedBranches = new Map();
+          if (primaryActiveBranches.size > 0 && !on) {
+            this.refreshPhase = "sibling-probe";
+            const probeSlice = deferredCandidates.slice(0, MAX_SIBLING_HEAD_PROBES);
+            const branches = await runWithConcurrency(
+              probeSlice,
+              16,
+              (service) => readLocalGitHeadBranch(service?.root, fsPromises),
+              isStale,
+            );
+            if (isStale()) return;
+            for (let i = 0; i < probeSlice.length; i += 1) {
+              const br = branches[i];
+              if (br && probeSlice[i]?.root) {
+                probedBranches.set(normCmpStr(probeSlice[i].root, isWindows), br);
+              }
+            }
+          }
+          relevantDeferred = selectRelevantDeferredRepos(deferredCandidates, {
+            transcript: probeTranscript,
+            activeFeatureBranches: primaryActiveBranches,
+            probedBranches,
+            isWindows,
+          });
+          if (relevantDeferred.length > 0) {
+            this.refreshPhase = "snapshots-siblings";
+            deferredResults = await runWithConcurrency(relevantDeferred, SNAPSHOT_CONCURRENCY, snapshotService, isStale);
+            if (isStale()) return;
+          }
         }
+
+        const snapshottedServices = [...primaryTargets, ...relevantDeferred];
+        const serviceResults = [...primaryResults, ...deferredResults].filter((r) => Boolean(r && !r.stale));
 
         const erroredServiceIds = new Set();
         let firstSnapshotError = null;
@@ -2031,13 +2158,22 @@ export default class ChangesReview extends View {
             serviceId: firstSnapshotError.service?.id || "",
             serviceName: firstSnapshotError.service?.name || "",
             erroredCount: erroredServiceIds.size,
-            candidatesCount: serviceResults.length,
+            candidatesCount: candidateServices.length,
+            snapshottedCount: serviceResults.length,
           }, cx);
         }
 
         this.refreshPhase = "baseline-init";
         const baselineInit = sessionTabId
-          ? await resolveOrInitSessionBaseline(sessionTabId, serviceResults, tabTermAddrs, workspaceRoot, preloadedBaseline, cx)
+          ? await resolveOrInitSessionBaseline(
+              sessionTabId,
+              serviceResults,
+              tabTermAddrs,
+              workspaceRoot,
+              preloadedBaseline,
+              cx,
+              () => ensureSessionTranscript("baseline-init"),
+            )
           : { baseline: null, isFresh: false, dirtyChanged: false, primaryBranch: "" };
         if (isStale()) return;
 
@@ -2045,7 +2181,7 @@ export default class ChangesReview extends View {
         let baselineDirtyChanged = Boolean(baselineInit.dirtyChanged);
         let touchedResults = [];
         let totalHiddenPreExisting = 0;
-        this.lastCandidateRoots = candidateServices.map((s) => normPathStr(s?.root)).filter(Boolean);
+        this.lastCandidateRoots = snapshottedServices.map((s) => normPathStr(s?.root)).filter(Boolean);
         this.lastPrimaryBranch = baselineInit.primaryBranch || "";
 
         const activeFeatureBranches = collectActiveFeatureBranches(serviceResults, {
@@ -2085,19 +2221,8 @@ export default class ChangesReview extends View {
 
           let sessionTranscript = "";
           if (needTranscriptRepos.length > 0 && tabTermAddrs.length > 0) {
-            const trSig = "session::" + needTranscriptRepos.map((r) => r.service?.root || "").sort().join("|") + "::" + tabTermAddrs.join(",");
-            const nowTs = Date.now();
-            if (this.lastTranscriptScan && this.lastTranscriptScan.sig === trSig && (nowTs - this.lastTranscriptScan.ts) < TRANSCRIPT_THROTTLE_MS) {
-              sessionTranscript = this.lastTranscriptScan.text;
-            } else {
-              this.refreshPhase = "transcript";
-              const reads = await Promise.all(
-                tabTermAddrs.map((addr) => hcReadBounded(["read", "--lines", "150", addr], cx))
-              );
-              if (isStale()) return;
-              sessionTranscript = reads.map(extractHcReadText).filter(Boolean).join("\n").replace(/\\/g, "/");
-              this.lastTranscriptScan = { sig: trSig, ts: nowTs, text: sessionTranscript };
-            }
+            sessionTranscript = await ensureSessionTranscript("transcript");
+            if (isStale()) return;
           }
 
           for (const res of serviceResults) {
@@ -2342,20 +2467,25 @@ export default class ChangesReview extends View {
           this.syncLocalReviewedFromMap(reconciled.nextMap);
         }
 
-        // Watch all discovered candidate repos even when session starts clean so edits appear immediately.
-        this.watch(candidateServices.length > 0 ? candidateServices : [{ root: workspaceRoot }], cx);
+        // Watch only active/session-relevant repositories (never unrelated sibling repos in a shared parent directory).
+        const watchTargets = snapshottedServices.length > 0 ? snapshottedServices : [{ root: workspaceRoot }];
+        this.watch(watchTargets, cx);
 
         this.limited = this.files.length > 1000;
         const allReposErrored = Boolean(firstSnapshotError && serviceResults.length > 0 && erroredServiceIds.size === serviceResults.length);
         this.error = allReposErrored
           ? `Failed to inspect git changes: ${firstSnapshotError.error?.message || firstSnapshotError.error}`
           : null;
+        if (!this.error) {
+          this.lastTimeoutAt = 0;
+        }
         const primarySnap = serviceResults.find((r) => normCmpStr(r.service?.root, isWindows) === cmpWs) || null;
-        const refreshSummarySig = `${candidateServices.length}|${touchedResults.length}|${this.files.length}|${this.hiddenPreExistingCount}|${erroredServiceIds.size}|${Boolean(sessionTabId)}|${primarySnap?.baseRef || ""}|${primarySnap?.baseSource || ""}`;
+        const refreshSummarySig = `${candidateServices.length}|${snapshottedServices.length}|${touchedResults.length}|${this.files.length}|${this.hiddenPreExistingCount}|${erroredServiceIds.size}|${Boolean(sessionTabId)}|${primarySnap?.baseRef || ""}|${primarySnap?.baseSource || ""}`;
         if (refreshSummarySig !== this.lastRefreshSummarySig) {
           this.lastRefreshSummarySig = refreshSummarySig;
           this.logger?.info("review.refreshSummary", {
             candidatesCount: candidateServices.length,
+            snapshottedCount: snapshottedServices.length,
             touchedCount: touchedResults.length,
             filesCount: this.files.length,
             hiddenPreExistingCount: this.hiddenPreExistingCount,
@@ -2413,6 +2543,7 @@ export default class ChangesReview extends View {
         }, cx);
         if (key() === context) this.error = String(e.message || e);
       } finally {
+        this.activeRefreshCount = Math.max(0, this.activeRefreshCount - 1);
         if (gen === this.refreshGen) {
           if (this.refreshWatchdogTask) {
             try { this.refreshWatchdogTask.cancel(); } catch {}

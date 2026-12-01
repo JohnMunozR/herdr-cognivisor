@@ -846,13 +846,13 @@ export function isMatchingFeatureBranch(branch, activeFeatureBranches) {
 }
 
 /**
- * Strict transcript correlation for sibling repositories: requires BOTH the repository
- * identifier (`root`, `relPath`, or `name`) AND at least one of its actually changed diff files
- * (full relative path or specific non-generic basename) to appear in the session's agent transcript.
- * Prevents read-only reference lookups (e.g. reading `../ms-card/pom.xml`) from pulling in unrelated repos.
+ * Return true when `service` (its normalized root, relative path, or directory name)
+ * is explicitly referenced in a session terminal transcript using safe path/word boundaries.
+ * Used both for pre-snapshot sibling filtering (avoiding git scans on unrelated siblings)
+ * and inside strict post-snapshot `changedFilesMatchTranscript` attribution.
  */
-export function changedFilesMatchTranscript(service, changedFiles, transcript, isWindows = false) {
-  if (!service || !transcript || !Array.isArray(changedFiles) || changedFiles.length === 0) return false;
+export function serviceMentionedInTranscript(service, transcript, isWindows = false) {
+  if (!service || !transcript) return false;
   const rawTr = String(transcript).replace(/\\/g, "/");
   if (!rawTr) return false;
   const tr = isWindows ? rawTr.toLowerCase() : rawTr;
@@ -864,18 +864,31 @@ export function changedFilesMatchTranscript(service, changedFiles, transcript, i
   const svcName = String(service.name || "").trim();
   const cmpName = isWindows ? svcName.toLowerCase() : svcName;
 
-  let repoMentioned = false;
   if (cmpRoot && tr.includes(cmpRoot)) {
-    repoMentioned = true;
-  } else if (cmpRel && cmpRel.length >= 2) {
+    return true;
+  }
+  if (cmpRel && cmpRel.length >= 2) {
     const relRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(cmpRel)}(?:[\\/\\s"'\`),:]|$)`);
-    if (relRe.test(tr)) repoMentioned = true;
+    if (relRe.test(tr)) return true;
   }
-  if (!repoMentioned && cmpName && cmpName.length >= 3) {
+  if (cmpName && cmpName.length >= 3) {
     const nameRe = new RegExp(`(?:^|[\\s"'\`(:\\/])${escapeRegexLiteral(cmpName)}(?:[\\/\\s"'\`),:]|$)`);
-    if (nameRe.test(tr)) repoMentioned = true;
+    if (nameRe.test(tr)) return true;
   }
-  if (!repoMentioned) return false;
+  return false;
+}
+
+/**
+ * Strict transcript correlation for sibling repositories: requires BOTH the repository
+ * identifier (`root`, `relPath`, or `name`) AND at least one of its actually changed diff files
+ * (full relative path or specific non-generic basename) to appear in the session's agent transcript.
+ * Prevents read-only reference lookups (e.g. reading `../ms-card/pom.xml`) from pulling in unrelated repos.
+ */
+export function changedFilesMatchTranscript(service, changedFiles, transcript, isWindows = false) {
+  if (!service || !transcript || !Array.isArray(changedFiles) || changedFiles.length === 0) return false;
+  if (!serviceMentionedInTranscript(service, transcript, isWindows)) return false;
+  const rawTr = String(transcript).replace(/\\/g, "/");
+  const tr = isWindows ? rawTr.toLowerCase() : rawTr;
 
   for (const f of changedFiles) {
     const rel = normBaselineRel(f?.path || f?.relFile || "");
@@ -1472,6 +1485,192 @@ export const MAX_UNTRACKED_COUNT_BYTES = 400_000;
 export const DEFAULT_GIT_EXEC_TIMEOUT_MS = 10_000;
 export const DEFAULT_HC_READ_TIMEOUT_MS = 2_500;
 export const DEFAULT_REFRESH_WATCHDOG_MS = 18_000;
+export const SMALL_WORKSPACE_REPO_CAP = 6;
+export const MAX_SIBLING_HEAD_PROBES = 250;
+export const DEFAULT_BASE_REF_CACHE_TTL_MS = 60_000;
+export const MAX_BASE_REF_CACHE_ENTRIES = 64;
+
+/**
+ * Parse a branch name from raw `.git/HEAD` content (`ref: refs/heads/<branch>`).
+ * Returns `""` for detached HEAD commits or invalid inputs.
+ */
+export function parseGitHeadBranch(headContent) {
+  const m = String(headContent || "").match(/^\s*ref:\s*refs\/heads\/(.+?)\s*$/m);
+  return m ? m[1].trim() : "";
+}
+
+/**
+ * Resolve the actual gitdir path from a `.git` worktree/submodule file (`gitdir: <path>`).
+ * Supports POSIX paths, Windows drive/UNC paths, and relative paths resolved against `repoRoot`.
+ */
+export function resolveGitDirPath(repoRoot, gitFileContent) {
+  const m = String(gitFileContent || "").match(/^\s*gitdir:\s*(.+?)\s*$/mi);
+  if (!m) return "";
+  const rawTarget = m[1].trim();
+  if (!rawTarget) return "";
+  if (/^(?:[a-zA-Z]:[\\/]|\/|\\\\)/.test(rawTarget)) {
+    return rawTarget;
+  }
+  return repoRoot ? join(String(repoRoot), rawTarget) : rawTarget;
+}
+
+/**
+ * Read a local repository's checked-out branch directly from `.git/HEAD` (or linked worktree
+ * `gitdir:` target) without spawning a `git` subprocess. Returns `""` on detached HEAD or error.
+ */
+export async function readLocalGitHeadBranch(repoRoot, fsDeps = fsPromises) {
+  if (!repoRoot) return "";
+  const api = fsDeps || fsPromises;
+  const reader = typeof api.readFile === "function" ? api.readFile : fsPromises.readFile;
+  if (typeof reader !== "function") return "";
+  const rootStr = String(repoRoot);
+  try {
+    const rawHead = await reader(join(rootStr, ".git", "HEAD"), "utf8");
+    return parseGitHeadBranch(typeof rawHead === "string" ? rawHead : String(rawHead || ""));
+  } catch {
+    // `.git` may be a worktree/submodule pointer file (`gitdir: ...`) instead of a directory.
+  }
+  try {
+    const rawPointer = await reader(join(rootStr, ".git"), "utf8");
+    const gitDir = resolveGitDirPath(rootStr, typeof rawPointer === "string" ? rawPointer : String(rawPointer || ""));
+    if (!gitDir) return "";
+    const rawHead = await reader(join(gitDir, "HEAD"), "utf8");
+    return parseGitHeadBranch(typeof rawHead === "string" ? rawHead : String(rawHead || ""));
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Run an async worker across `items` with a bounded worker pool (avoiding lockstep chunk stalls)
+ * while preserving input order and aborting launches immediately whenever `isStale()` turns true.
+ */
+export async function runWithConcurrency(items, concurrency, workerFn, isStale = null) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const limit = Math.max(1, Math.min(list.length, Math.trunc(Number(concurrency) || 1)));
+  const results = new Array(list.length);
+  let nextIdx = 0;
+
+  const worker = async () => {
+    while (true) {
+      if (typeof isStale === "function" && isStale()) return;
+      const idx = nextIdx;
+      if (idx >= list.length) return;
+      nextIdx += 1;
+      results[idx] = await workerFn(list[idx], idx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}
+
+/**
+ * Partition discovered candidate repositories into:
+ * - `primary`: repositories guaranteed to be inspected with Git immediately (`workspaceRoot` repo,
+ *   active tab `paneCwds`, previously touched `sessionRepos`, plus child repos of a small non-git
+ *   multi-repo folder <= `smallWorkspaceCap`), ordered highest-priority first.
+ * - `deferred`: sibling repositories (or extra child repos in a large shared parent folder) that
+ *   MUST NOT run `git` unless matched by cheap session signals (agent transcript or same feature branch).
+ */
+export function selectSnapshotCandidateRepos(
+  candidateServices,
+  {
+    workspaceRoot = "",
+    paneCwds = [],
+    sessionRepos = [],
+    isWindows = false,
+    smallWorkspaceCap = SMALL_WORKSPACE_REPO_CAP,
+  } = {},
+) {
+  const list = Array.isArray(candidateServices) ? candidateServices.filter((s) => Boolean(s?.root)) : [];
+  if (list.length === 0) return { primary: [], deferred: [] };
+
+  const cmpWs = workspaceRoot ? normCmpStr(workspaceRoot, isWindows) : "";
+  const normCwds = (Array.isArray(paneCwds) ? paneCwds : []).map((c) => normPathStr(c)).filter(Boolean);
+  const sessionRepoSet = new Set(
+    (Array.isArray(sessionRepos) ? sessionRepos : []).map((r) => normCmpStr(r, isWindows)).filter(Boolean),
+  );
+  const cap = Number.isFinite(Number(smallWorkspaceCap)) && Number(smallWorkspaceCap) >= 0
+    ? Math.trunc(Number(smallWorkspaceCap))
+    : SMALL_WORKSPACE_REPO_CAP;
+
+  let hasWorkspaceRootRepo = false;
+  let nonSiblingCount = 0;
+  for (const s of list) {
+    const cmpRoot = normCmpStr(s.root, isWindows);
+    if (cmpWs && cmpRoot === cmpWs) hasWorkspaceRootRepo = true;
+    if (!s.isSibling) nonSiblingCount += 1;
+  }
+  const includeSmallWorkspaceChildren = Boolean(!hasWorkspaceRootRepo && nonSiblingCount > 0 && nonSiblingCount <= cap);
+
+  const prioritizedPrimary = [];
+  const deferred = [];
+  const seen = new Set();
+
+  for (let i = 0; i < list.length; i += 1) {
+    const s = list[i];
+    const normRoot = normPathStr(s.root);
+    const cmpRoot = normCmpStr(normRoot, isWindows);
+    if (!cmpRoot || seen.has(cmpRoot)) continue;
+    seen.add(cmpRoot);
+
+    const inWorkspaceRoot = Boolean(cmpWs && cmpRoot === cmpWs);
+    const inPaneCwd = normCwds.some((c) => isSameOrChildPath(c, normRoot, isWindows));
+    const inSessionRepos = sessionRepoSet.has(cmpRoot);
+    const inSmallContainer = Boolean(includeSmallWorkspaceChildren && !s.isSibling);
+
+    if (inWorkspaceRoot || inPaneCwd || inSessionRepos || inSmallContainer) {
+      const rank = inWorkspaceRoot ? 0 : inPaneCwd ? 1 : inSessionRepos ? 2 : 3;
+      prioritizedPrimary.push({ service: s, rank, idx: i });
+    } else {
+      deferred.push(s);
+    }
+  }
+
+  prioritizedPrimary.sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx));
+  return {
+    primary: prioritizedPrimary.map((item) => item.service),
+    deferred,
+  };
+}
+
+/**
+ * Filter `deferred` sibling/container repositories using zero-git session signals so untouched
+ * sibling repositories (even across hundreds of repos in a shared parent directory) never spawn `git`.
+ * Selects a deferred repo only if:
+ * - it is explicitly mentioned in the active tab's agent `transcript`, OR
+ * - its checked-out branch (from `.git/HEAD` probe or service metadata) matches a non-base
+ *   branch in `activeFeatureBranches`.
+ */
+export function selectRelevantDeferredRepos(
+  deferredCandidates,
+  {
+    transcript = "",
+    activeFeatureBranches = null,
+    probedBranches = null,
+    isWindows = false,
+  } = {},
+) {
+  const list = Array.isArray(deferredCandidates) ? deferredCandidates : [];
+  if (list.length === 0) return [];
+  const selected = [];
+  for (const service of list) {
+    if (!service?.root) continue;
+    const cmpRoot = normCmpStr(service.root, isWindows);
+    const probedBranch = probedBranches && typeof probedBranches.get === "function"
+      ? (probedBranches.get(cmpRoot) || probedBranches.get(service.root) || "")
+      : "";
+    const branch = String(probedBranch || service.branch || "").trim();
+    const matchesBranch = isMatchingFeatureBranch(branch, activeFeatureBranches);
+    const matchesTranscript = serviceMentionedInTranscript(service, transcript, isWindows);
+    if (matchesBranch || matchesTranscript) {
+      selected.push(branch && !service.branch ? { ...service, branch } : service);
+    }
+  }
+  return selected;
+}
 
 /**
  * Race an async operation against a bounded timeout, cancelling the timer immediately
@@ -1747,9 +1946,38 @@ export async function resolveRepoBaseRefWithExec(root, branch, headHash, on, exe
   const readFlags = opts.readFlags || READ_GIT_FLAGS;
   const startHead = String(opts.startHead || "").trim();
   const cleanHead = String(headHash || "").trim();
+  const isStale = typeof opts.isStale === "function" ? opts.isStale : null;
+  if (isStale?.()) {
+    return { hasHead: Boolean(cleanHead), baseRef: "", baseHash: "", baseSource: "stale", stale: true };
+  }
   if (!cleanHead || typeof execFn !== "function") {
     return { hasHead: false, baseRef: "", baseHash: "", baseSource: "unborn" };
   }
+
+  const cleanBranch = String(branch || "").trim();
+  const baseRefCache = opts.baseRefCache instanceof Map ? opts.baseRefCache : null;
+  const bypassBaseRefCache = Boolean(opts.bypassBaseRefCache);
+  const cacheTtlMs = Number.isFinite(Number(opts.baseRefCacheTtlMs)) && Number(opts.baseRefCacheTtlMs) > 0
+    ? Number(opts.baseRefCacheTtlMs)
+    : DEFAULT_BASE_REF_CACHE_TTL_MS;
+  const cacheKey = baseRefCache ? `${normPathStr(root)}|${on || ""}|${cleanBranch}|${cleanHead}|${startHead}` : "";
+  if (baseRefCache && !bypassBaseRefCache) {
+    const cached = baseRefCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < cacheTtlMs) {
+      return { ...cached.value };
+    }
+  }
+
+  const storeCache = (val) => {
+    if (baseRefCache && val && !val.stale) {
+      if (baseRefCache.size >= MAX_BASE_REF_CACHE_ENTRIES && !baseRefCache.has(cacheKey)) {
+        const oldestKey = baseRefCache.keys().next().value;
+        if (oldestKey !== undefined) baseRefCache.delete(oldestKey);
+      }
+      baseRefCache.set(cacheKey, { ts: Date.now(), value: { ...val } });
+    }
+    return val;
+  };
 
   const execTimeout = Number.isFinite(Number(opts.execTimeoutMs)) && Number(opts.execTimeoutMs) > 0
     ? Math.trunc(Number(opts.execTimeoutMs))
@@ -1771,7 +1999,6 @@ export async function resolveRepoBaseRefWithExec(root, branch, headHash, on, exe
     "refs/heads/release",
     "refs/heads/ci",
   ];
-  const cleanBranch = String(branch || "").trim();
   const onBaseBranch = Boolean(cleanBranch && cleanBranch !== "HEAD" && BASE_BRANCH_NAMES.has(cleanBranch));
   if (onBaseBranch) {
     const remoteSame = `refs/remotes/origin/${cleanBranch}`;
@@ -1782,6 +2009,9 @@ export async function resolveRepoBaseRefWithExec(root, branch, headHash, on, exe
     git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]),
     git(forEachArgs),
   ]);
+  if (isStale?.()) {
+    return { hasHead: true, baseRef: "", baseHash: "", baseSource: "stale", stale: true };
+  }
 
   const avail = new Set(
     (refsRes?.code === 0 ? String(refsRes.stdout || "") : "")
@@ -1821,12 +2051,15 @@ export async function resolveRepoBaseRefWithExec(root, branch, headHash, on, exe
     }
 
     for (const cand of baseCands) {
+      if (isStale?.()) {
+        return { hasHead: true, baseRef: "", baseHash: "", baseSource: "stale", stale: true };
+      }
       const mb = await git(["merge-base", "HEAD", cand]);
       const mbHash = mb?.code === 0 ? String(mb.stdout || "").trim() : "";
       if (!mbHash) continue;
       if (!matchedCandidateRef) matchedCandidateRef = cand;
       if (mbHash !== cleanHead) {
-        return { hasHead: true, baseRef: cand, baseHash: mbHash, baseSource: "base" };
+        return storeCache({ hasHead: true, baseRef: cand, baseHash: mbHash, baseSource: "base" });
       }
       break;
     }
@@ -1862,35 +2095,54 @@ export async function resolveRepoBaseRefWithExec(root, branch, headHash, on, exe
 
     const activeTier = remoteCands.length > 0 ? remoteCands : localCands;
     if (activeTier.length > 0) {
-      const mbResults = await Promise.all(
-        activeTier.map(async (cand, idx) => {
-          const mb = await git(["merge-base", "HEAD", cand]);
-          const mbHash = mb?.code === 0 ? String(mb.stdout || "").trim() : "";
-          return { cand, idx, mbHash, hinted: hintSet.has(cand) };
-        }),
-      );
-      const valid = mbResults.filter((r) => Boolean(r.mbHash));
-      if (valid.length > 0) {
-        matchedCandidateRef = valid[0].cand;
+      const resolveMergeBases = async (cands) => {
+        const res = await Promise.all(
+          cands.map(async (cand, idx) => {
+            const mb = await git(["merge-base", "HEAD", cand]);
+            const mbHash = mb?.code === 0 ? String(mb.stdout || "").trim() : "";
+            return { cand, idx, mbHash, hinted: hintSet.has(cand) };
+          }),
+        );
+        return res.filter((r) => Boolean(r.mbHash));
+      };
 
-        // 1. Explicit Gitflow branch hint (e.g. `user/prod/TICKET` -> `origin/master`):
-        //    Honor the hinted target base even if `HEAD` was already merged into another base branch
-        //    such as `origin/development`.
-        const hintedValid = valid.filter((r) => r.hinted);
+      // 1. Explicit Gitflow branch hint (e.g. `user/prod/TICKET` -> `origin/master`,
+      //    `user/dev/TICKET` -> `origin/development`): query hinted base refs FIRST so
+      //    hinted feature branches spawn 1-2 `merge-base` calls instead of 6+.
+      const hintedCands = hintSet.size > 0 ? activeTier.filter((c) => hintSet.has(c)) : [];
+      const fallbackCands = hintedCands.length > 0 ? activeTier.filter((c) => !hintSet.has(c)) : activeTier;
+
+      let handledByHint = false;
+      if (hintedCands.length > 0) {
+        const hintedValid = await resolveMergeBases(hintedCands);
+        if (isStale?.()) {
+          return { hasHead: true, baseRef: "", baseHash: "", baseSource: "stale", stale: true };
+        }
         if (hintedValid.length > 0) {
+          handledByHint = true;
+          matchedCandidateRef = hintedValid[0].cand;
           const hintedAhead = hintedValid.find((r) => r.mbHash !== cleanHead);
           if (hintedAhead) {
-            return { hasHead: true, baseRef: hintedAhead.cand, baseHash: hintedAhead.mbHash, baseSource: "base" };
+            return storeCache({ hasHead: true, baseRef: hintedAhead.cand, baseHash: hintedAhead.mbHash, baseSource: "base" });
           }
           // Branch is already at/merged into its own hinted target base -> fall through to startHead/HEAD.
-        } else {
+        }
+      }
+
+      if (!handledByHint && fallbackCands.length > 0) {
+        const valid = await resolveMergeBases(fallbackCands);
+        if (isStale?.()) {
+          return { hasHead: true, baseRef: "", baseHash: "", baseSource: "stale", stale: true };
+        }
+        if (valid.length > 0) {
+          matchedCandidateRef = valid[0].cand;
           // 2. Unhinted feature branch: if `HEAD` is already at or an ancestor of any base branch
           //    (e.g. freshly cut off `origin/development` with 0 commits), do NOT diff against an older base.
           const mergedIntoBase = valid.find((r) => r.mbHash === cleanHead);
           if (!mergedIntoBase) {
             const uniqueHashes = Array.from(new Set(valid.map((r) => r.mbHash)));
             if (uniqueHashes.length === 1) {
-              return { hasHead: true, baseRef: valid[0].cand, baseHash: valid[0].mbHash, baseSource: "base" };
+              return storeCache({ hasHead: true, baseRef: valid[0].cand, baseHash: valid[0].mbHash, baseSource: "base" });
             }
             // Multiple distinct merge-bases (e.g. `origin/development` vs `origin/master`):
             // pick the closest ancestor (smallest positive commit count in `<mbHash>..HEAD`).
@@ -1901,6 +2153,9 @@ export async function resolveRepoBaseRefWithExec(root, branch, headHash, on, exe
                 return [mbHash, Number.isFinite(n) && n > 0 ? n : Number.POSITIVE_INFINITY];
               }),
             );
+            if (isStale?.()) {
+              return { hasHead: true, baseRef: "", baseHash: "", baseSource: "stale", stale: true };
+            }
             const distByHash = new Map(distEntries);
             let best = valid[0];
             let bestDist = distByHash.get(best.mbHash) ?? Number.POSITIVE_INFINITY;
@@ -1912,7 +2167,7 @@ export async function resolveRepoBaseRefWithExec(root, branch, headHash, on, exe
                 bestDist = d;
               }
             }
-            return { hasHead: true, baseRef: best.cand, baseHash: best.mbHash, baseSource: "base" };
+            return storeCache({ hasHead: true, baseRef: best.cand, baseHash: best.mbHash, baseSource: "base" });
           }
         }
       }
@@ -1921,18 +2176,21 @@ export async function resolveRepoBaseRefWithExec(root, branch, headHash, on, exe
 
   // Fallback for commits made directly on a base branch (including pushed commits or local-only repos):
   if (startHead && startHead !== cleanHead) {
+    if (isStale?.()) {
+      return { hasHead: true, baseRef: "", baseHash: "", baseSource: "stale", stale: true };
+    }
     const anc = await git(["merge-base", "--is-ancestor", startHead, "HEAD"]);
     if (anc?.code === 0) {
-      return { hasHead: true, baseRef: "session start", baseHash: startHead, baseSource: "session" };
+      return storeCache({ hasHead: true, baseRef: "session start", baseHash: startHead, baseSource: "session" });
     }
   }
 
-  return {
+  return storeCache({
     hasHead: true,
     baseRef: matchedCandidateRef || (cleanBranch && cleanBranch !== "HEAD" ? cleanBranch : "HEAD"),
     baseHash: cleanHead,
     baseSource: matchedCandidateRef ? "base" : "head",
-  };
+  });
 }
 
 /**
@@ -1974,8 +2232,26 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
   const fsDeps = deps.fsPromises || fsPromises;
   const readFlags = deps.readFlags || READ_GIT_FLAGS;
   const baselineRepo = opts?.baselineRepo || null;
+  const isStale = typeof opts?.isStale === "function" ? opts.isStale : null;
+  const makeStaleResult = () => ({
+    service,
+    files: [],
+    workingFiles: [],
+    committedPaths: new Set(),
+    branch: service?.branch || "HEAD",
+    headHash: "",
+    hasHead: false,
+    baseRef: "",
+    baseHash: "",
+    baseSource: "stale",
+    rawCount: 0,
+    aheadCount: 0,
+    touched: false,
+    stale: true,
+  });
 
   try {
+    if (isStale?.()) return makeStaleResult();
     if (typeof execFn !== "function") throw new Error("Missing exec helper");
     const execTimeout = Number.isFinite(Number(opts?.execTimeoutMs)) && Number(opts.execTimeoutMs) > 0
       ? Math.trunc(Number(opts.execTimeoutMs))
@@ -1985,6 +2261,7 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
       git(["status", "--porcelain=v1", "-b", "-z", "--no-renames", "--untracked-files=normal"]),
       git(["rev-parse", "--verify", "--quiet", "HEAD"]).catch(() => ({ code: 1, stdout: "", stderr: "" })),
     ]);
+    if (isStale?.()) return makeStaleResult();
     if (status.code !== 0) throw new Error(status.stderr || `status failed on ${service.name}`);
 
     const records = status.stdout.split("\0").filter(Boolean);
@@ -2015,7 +2292,9 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
       }
     }
     if (dirEntries.length > 0) {
+      if (isStale?.()) return makeStaleResult();
       const ls = await git(["ls-files", "--others", "--exclude-standard", "-z", "--", ...dirEntries]).catch(() => null);
+      if (isStale?.()) return makeStaleResult();
       if (ls?.code === 0 && ls.stdout) {
         for (const expandedPath of ls.stdout.split("\0").filter(Boolean)) {
           const cleanP = expandedPath.replace(/\/+$/, "");
@@ -2035,8 +2314,49 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
       headHash,
       on,
       execFn,
-      { readFlags, startHead: baselineRepo?.startHead || "" },
+      {
+        readFlags,
+        startHead: baselineRepo?.startHead || "",
+        execTimeoutMs: execTimeout,
+        isStale,
+        baseRefCache: opts?.baseRefCache,
+        bypassBaseRefCache: Boolean(opts?.bypassBaseRefCache),
+        baseRefCacheTtlMs: opts?.baseRefCacheTtlMs,
+      },
     );
+    if (baseInfo?.stale || isStale?.()) return makeStaleResult();
+
+    // Fast-path for clean repositories anchored at HEAD (`baseHash === headHash && workingMap.size === 0`):
+    // `git diff <HEAD>` is guaranteed empty, saving 2 `git` spawns per clean repo.
+    const isCleanAtBase = Boolean(
+      baseInfo.hasHead &&
+      baseInfo.baseHash &&
+      baseInfo.baseHash === headHash &&
+      workingMap.size === 0,
+    );
+    if (isCleanAtBase) {
+      const aheadCount = parsedAhead !== null ? parsedAhead : 0;
+      service.workingCount = 0;
+      service.aheadCount = aheadCount;
+      service.branch = branch;
+      service.baseRef = baseInfo.baseRef;
+      service.baseHash = baseInfo.baseHash;
+      return {
+        service,
+        files: [],
+        workingFiles: [],
+        committedPaths: new Set(),
+        branch,
+        headHash,
+        hasHead: true,
+        baseRef: baseInfo.baseRef,
+        baseHash: baseInfo.baseHash,
+        baseSource: baseInfo.baseSource,
+        rawCount: 0,
+        aheadCount,
+        touched: false,
+      };
+    }
 
     const hasBaselineDirty = Boolean(
       baselineRepo?.dirtyFiles && Object.keys(baselineRepo.dirtyFiles).length > 0,
@@ -2074,6 +2394,7 @@ export async function collectServiceSessionSnapshot(service, on, opts = {}, deps
         git(["diff", "--cached", "--numstat", "-z", "--no-renames"]),
       ]);
     }
+    if (isStale?.()) return makeStaleResult();
 
     if (nameStatusRes?.code !== 0) {
       throw new Error(nameStatusRes?.stderr || `diff name-status failed on ${service.name}`);

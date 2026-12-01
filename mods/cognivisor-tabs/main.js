@@ -34,12 +34,16 @@ const PANEL_DEFS = [
 const PROBE_COOLDOWN_MS = 8000;
 const ACTIVE_STATUSES = new Set(["working", "done", "blocked"]);
 
-function safeReadFlows() {
+function safeReadSharedObject(key) {
   try {
-    return asPlainObject(shared("cognivisor.flows"));
+    return asPlainObject(shared(key));
   } catch {
     return {};
   }
+}
+
+function safeReadFlows() {
+  return safeReadSharedObject("cognivisor.flows");
 }
 
 export default class CognivisorTabs extends View {
@@ -164,7 +168,7 @@ export default class CognivisorTabs extends View {
   // Persist per-space panel choices in shared("cognivisor.spacePanels") without leaving stale transitions.
   syncPanel(space, panel, body, enabled, cx) {
     if (!space || !panel || !cx) return;
-    const panels = asPlainObject(shared("cognivisor.spacePanels"));
+    const panels = safeReadSharedObject("cognivisor.spacePanels");
     const now = panel.hidden ? null : body?.active ?? null;
     if (space.id !== this.space) {
       const first = this.space === undefined;
@@ -200,7 +204,7 @@ export default class CognivisorTabs extends View {
     try { this.pendingPanelSyncTask?.cancel(); } catch {}
     this.pendingPanelSyncTask = cx.timer.after(0, () => {
       this.pendingPanelSyncTask = null;
-      const latestPanels = asPlainObject(shared("cognivisor.spacePanels"));
+      const latestPanels = safeReadSharedObject("cognivisor.spacePanels");
       if (Object.prototype.hasOwnProperty.call(latestPanels, spaceId) && latestPanels[spaceId] === now) return;
       setShared("cognivisor.spacePanels", { ...latestPanels, [spaceId]: now });
     });
@@ -374,7 +378,7 @@ export default class CognivisorTabs extends View {
     }
 
     const allPanes = panes();
-    const openFileTabs = asPlainObject(shared("cognivisor.openFileTabs"));
+    const openFileTabs = safeReadSharedObject("cognivisor.openFileTabs");
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) =>
       div()

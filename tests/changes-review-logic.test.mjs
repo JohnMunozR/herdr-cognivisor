@@ -56,6 +56,15 @@ import {
   DEFAULT_GIT_EXEC_TIMEOUT_MS,
   DEFAULT_HC_READ_TIMEOUT_MS,
   DEFAULT_REFRESH_WATCHDOG_MS,
+  SMALL_WORKSPACE_REPO_CAP,
+  MAX_SIBLING_HEAD_PROBES,
+  parseGitHeadBranch,
+  resolveGitDirPath,
+  readLocalGitHeadBranch,
+  runWithConcurrency,
+  serviceMentionedInTranscript,
+  selectSnapshotCandidateRepos,
+  selectRelevantDeferredRepos,
   raceWithTimeout,
   formatRefreshTimeoutError,
   mergeBusCandidateServices,
@@ -2156,5 +2165,243 @@ describe("changes-review review-logic", () => {
     );
     assert.ok(seenTimeouts.length >= 4);
     assert.ok(seenTimeouts.every((t) => t === DEFAULT_GIT_EXEC_TIMEOUT_MS));
+  });
+
+  test("regression: parseGitHeadBranch, resolveGitDirPath, and readLocalGitHeadBranch read standard repos and linked worktrees without spawning git", async () => {
+    assert.equal(parseGitHeadBranch("ref: refs/heads/nmunoz/dev/BMB-4500\n"), "nmunoz/dev/BMB-4500");
+    assert.equal(parseGitHeadBranch("4f90a2b7e1234567890abcdef1234567890abcde\n"), "");
+    assert.equal(
+      resolveGitDirPath("C:/Dev/Global66/ms-company-BMB-4561", "gitdir: C:/Dev/Global66/ms-company/.git/worktrees/ms-company-BMB-4561\r\n"),
+      "C:/Dev/Global66/ms-company/.git/worktrees/ms-company-BMB-4561",
+    );
+    assert.equal(
+      resolveGitDirPath("/ws/ms-company-wt", "gitdir: ../ms-company/.git/worktrees/ms-company-wt\n"),
+      join("/ws/ms-company-wt", "../ms-company/.git/worktrees/ms-company-wt"),
+    );
+
+    const fakeFs = {
+      async readFile(targetPath) {
+        const norm = String(targetPath).replace(/\\/g, "/");
+        if (norm === "/ws/ms-beneficiary/.git/HEAD") {
+          return "ref: refs/heads/nmunoz/dev/BMB-4500-extract\n";
+        }
+        if (norm === "/ws/ms-company-BMB-4561/.git") {
+          return "gitdir: /ws/ms-company/.git/worktrees/ms-company-BMB-4561\n";
+        }
+        if (norm === "/ws/ms-company/.git/worktrees/ms-company-BMB-4561/HEAD") {
+          return "ref: refs/heads/nmunoz/ci/BMB-4561-validate-webhook\n";
+        }
+        if (norm === "/ws/detached/.git/HEAD") {
+          return "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n";
+        }
+        throw new Error("ENOENT");
+      },
+    };
+
+    assert.equal(await readLocalGitHeadBranch("/ws/ms-beneficiary", fakeFs), "nmunoz/dev/BMB-4500-extract");
+    assert.equal(await readLocalGitHeadBranch("/ws/ms-company-BMB-4561", fakeFs), "nmunoz/ci/BMB-4561-validate-webhook");
+    assert.equal(await readLocalGitHeadBranch("/ws/detached", fakeFs), "");
+    assert.equal(await readLocalGitHeadBranch("/ws/missing", fakeFs), "");
+  });
+
+  test("regression: two-phase selectSnapshotCandidateRepos and selectRelevantDeferredRepos skip hundreds of untouched siblings", () => {
+    assert.ok(SMALL_WORKSPACE_REPO_CAP >= 4);
+    assert.ok(MAX_SIBLING_HEAD_PROBES >= 100);
+
+    const siblings = Array.from({ length: 120 }, (_, i) => ({
+      id: `../ms-svc-${i}`,
+      name: `ms-svc-${i}`,
+      relPath: "",
+      root: `C:/Dev/Global66/ms-svc-${i}`,
+      isSibling: true,
+    }));
+    const candidates = [
+      { id: ".", name: "ms-beneficiary", relPath: "", root: "C:/Dev/Global66/ms-beneficiary", isSibling: false },
+      { id: "../ms-company", name: "ms-company", relPath: "", root: "C:/Dev/Global66/ms-company", isSibling: true },
+      { id: "../ms-card", name: "ms-card", relPath: "", root: "C:/Dev/Global66/ms-card", isSibling: true },
+      { id: "../ms-card-v2", name: "ms-card-v2", relPath: "", root: "C:/Dev/Global66/ms-card-v2", isSibling: true },
+      ...siblings,
+    ];
+
+    const part = selectSnapshotCandidateRepos(candidates, {
+      workspaceRoot: "C:\\Dev\\Global66\\ms-beneficiary",
+      paneCwds: ["C:\\Dev\\Global66\\ms-beneficiary"],
+      sessionRepos: ["C:/Dev/Global66/ms-svc-7"],
+      isWindows: true,
+    });
+    assert.deepEqual(part.primary.map((s) => s.name), ["ms-beneficiary", "ms-svc-7"]);
+    assert.equal(part.deferred.length, 122);
+
+    const activeBranches = new Set(["nmunoz/dev/BMB-4500-extract"]);
+    const probedBranches = new Map([
+      ["c:/dev/global66/ms-company", "nmunoz/dev/BMB-4500-extract"],
+      ["c:/dev/global66/ms-svc-0", "development"],
+      ["c:/dev/global66/ms-svc-1", "nmunoz/dev/other-old-branch"],
+    ]);
+    const transcript = "Edited ../ms-card/src/CardService.java and ran tests in ms-beneficiary";
+
+    assert.equal(serviceMentionedInTranscript(candidates[2], transcript, true), true);
+    assert.equal(serviceMentionedInTranscript(candidates[3], transcript, true), false);
+
+    const selectedDeferred = selectRelevantDeferredRepos(part.deferred, {
+      transcript,
+      activeFeatureBranches: activeBranches,
+      probedBranches,
+      isWindows: true,
+    });
+    assert.deepEqual(selectedDeferred.map((s) => s.name), ["ms-company", "ms-card"]);
+    assert.equal(selectedDeferred[0].branch, "nmunoz/dev/BMB-4500-extract");
+
+    // Large non-git parent folder (50 child repos) must NOT snapshot all children upfront.
+    const bigParentRepos = Array.from({ length: 50 }, (_, i) => ({
+      id: `ms-svc-${i}`,
+      name: `ms-svc-${i}`,
+      relPath: `ms-svc-${i}`,
+      root: `C:/Dev/Global66/ms-svc-${i}`,
+      isSibling: false,
+    }));
+    const bigParentPart = selectSnapshotCandidateRepos(bigParentRepos, {
+      workspaceRoot: "C:\\Dev\\Global66",
+      paneCwds: ["C:\\Dev\\Global66"],
+      sessionRepos: ["C:/Dev/Global66/ms-svc-3"],
+      isWindows: true,
+    });
+    assert.deepEqual(bigParentPart.primary.map((s) => s.name), ["ms-svc-3"]);
+    assert.equal(bigParentPart.deferred.length, 49);
+
+    // Small non-git multi-repo container (<= cap) still includes its child repos directly.
+    const smallPart = selectSnapshotCandidateRepos(bigParentRepos.slice(0, 3), {
+      workspaceRoot: "C:\\Dev\\Global66",
+      paneCwds: ["C:\\Dev\\Global66"],
+      sessionRepos: [],
+      isWindows: true,
+    });
+    assert.equal(smallPart.primary.length, 3);
+    assert.equal(smallPart.deferred.length, 0);
+  });
+
+  test("regression: Gitflow hint short-circuit, baseRefCache, clean-repo diff skip, isStale, and runWithConcurrency cut git spawns dramatically", async () => {
+    const HEAD = "1111111111111111111111111111111111111111";
+    const BASE = "2222222222222222222222222222222222222222";
+    const mergeBaseTargets = [];
+    let execCount = 0;
+
+    const gitflowExec = async (_cmd, args) => {
+      execCount += 1;
+      if (args.includes("symbolic-ref")) return { code: 0, stdout: "refs/remotes/origin/master\n", stderr: "" };
+      if (args.includes("for-each-ref")) {
+        return {
+          code: 0,
+          stdout: [
+            "origin/development",
+            "origin/develop",
+            "origin/main",
+            "origin/master",
+            "origin/release",
+            "origin/ci",
+          ].join("\n"),
+          stderr: "",
+        };
+      }
+      if (args.includes("merge-base")) {
+        const target = args[args.length - 1];
+        mergeBaseTargets.push(target);
+        if (target === "origin/development") return { code: 0, stdout: `${BASE}\n`, stderr: "" };
+        return { code: 0, stdout: `${HEAD}\n`, stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const baseRefCache = new Map();
+    const res1 = await resolveRepoBaseRefWithExec(
+      "/ws/ms-beneficiary",
+      "nmunoz/dev/BMB-4500-extract",
+      HEAD,
+      null,
+      gitflowExec,
+      { baseRefCache },
+    );
+    assert.equal(res1.baseRef, "origin/development");
+    assert.equal(res1.baseHash, BASE);
+    // Only hinted base refs (`origin/development`, `origin/develop`) should be queried, never all 6.
+    assert.deepEqual(mergeBaseTargets.sort(), ["origin/develop", "origin/development"]);
+
+    // Second call with identical headHash hits baseRefCache with 0 exec spawns.
+    const countAfterFirst = execCount;
+    const res2 = await resolveRepoBaseRefWithExec(
+      "/ws/ms-beneficiary",
+      "nmunoz/dev/BMB-4500-extract",
+      HEAD,
+      null,
+      gitflowExec,
+      { baseRefCache },
+    );
+    assert.equal(res2.baseHash, BASE);
+    assert.equal(execCount, countAfterFirst);
+
+    // Clean repo anchored at HEAD skips `git diff --name-status` and `git diff --numstat`.
+    const cleanCmds = [];
+    const cleanExec = async (_cmd, args) => {
+      const sub = args.find((a) => !a.startsWith("-") && a !== "core.fsmonitor=false" && a !== "diff.autoRefreshIndex=false");
+      cleanCmds.push(sub);
+      if (sub === "status") return { code: 0, stdout: "## development...origin/development\0", stderr: "" };
+      if (sub === "rev-parse") return { code: 0, stdout: `${HEAD}\n`, stderr: "" };
+      if (sub === "symbolic-ref") return { code: 0, stdout: "refs/remotes/origin/development\n", stderr: "" };
+      if (sub === "for-each-ref") return { code: 0, stdout: "origin/development\n", stderr: "" };
+      if (sub === "merge-base") return { code: 0, stdout: `${HEAD}\n`, stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const cleanSnap = await collectServiceSessionSnapshot(
+      { id: ".", name: "ms-clean", root: "/ws/ms-clean", relPath: "", isSibling: false },
+      null,
+      { baseRefCache },
+      { exec: cleanExec },
+    );
+    assert.equal(cleanSnap.files.length, 0);
+    assert.equal(cleanCmds.includes("diff"), false, "clean repo at HEAD must skip git diff calls");
+
+    // Stale callback aborts snapshot immediately without spawning git.
+    let staleExecCalls = 0;
+    const staleSnap = await collectServiceSessionSnapshot(
+      { id: ".", name: "ms-stale", root: "/ws/ms-stale", relPath: "", isSibling: false },
+      null,
+      { isStale: () => true },
+      { exec: async () => { staleExecCalls += 1; return { code: 0, stdout: "", stderr: "" }; } },
+    );
+    assert.equal(staleSnap.stale, true);
+    assert.equal(staleExecCalls, 0);
+
+    // runWithConcurrency respects bound, preserves order, and stops launching once stale.
+    let active = 0;
+    let peak = 0;
+    let started = 0;
+    let stopNow = false;
+    const poolOut = await runWithConcurrency(
+      [10, 20, 30, 40, 50, 60],
+      2,
+      async (v) => {
+        started += 1;
+        active += 1;
+        if (active > peak) peak = active;
+        await new Promise((r) => setTimeout(r, 5));
+        active -= 1;
+        if (v === 20) stopNow = true;
+        return v * 2;
+      },
+      () => stopNow,
+    );
+    assert.ok(peak <= 2);
+    assert.equal(poolOut[0], 20);
+    assert.equal(poolOut[1], 40);
+    assert.ok(started < 6, "runWithConcurrency must stop launching remaining items once stale");
+  });
+
+  test("regression: cognivisor-tabs guards all shared() reads inside render and panel sync against NullException", () => {
+    const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+    const tabsSrc = readFileSync(join(repoRoot, "mods/cognivisor-tabs/main.js"), "utf8");
+    const codeOnly = tabsSrc.replace(/\/\/.*$/gm, "");
+    const rawSharedCalls = codeOnly.match(/(?<!function\s)(?<!["'\`])\bshared\s*\(/g) || [];
+    // Only the single helper `safeReadSharedObject` should invoke `shared(...)` directly.
+    assert.equal(rawSharedCalls.length, 1, `Expected only safeReadSharedObject to call shared(), found ${rawSharedCalls.length}`);
   });
 });
