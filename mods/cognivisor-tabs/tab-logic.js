@@ -28,22 +28,26 @@ export function classifyViewerTab(tabPanes, openFileEntry = null) {
   const list = Array.isArray(tabPanes) ? tabPanes : [];
   const isFilesTab = list.some((p) => p?.mod === "files-search") || Boolean(openFileEntry);
   const isReviewTab = list.some((p) => p?.mod === "changes-review");
+  const isPrReviewTab = list.some((p) => p?.mod === "pr-review");
   const isGitTab = list.some((p) => p?.mod === "git-history");
-  const isViewerTab = isFilesTab || isReviewTab || isGitTab;
+  const isViewerTab = isFilesTab || isReviewTab || isPrReviewTab || isGitTab;
   const modIconPath = isReviewTab
     ? "mods/cognivisor-tabs/icons/changes.svg"
-    : isGitTab
-      ? "mods/cognivisor-tabs/icons/git.svg"
-      : isFilesTab
-        ? (openFileEntry?.iconPath || "mods/cognivisor-tabs/icons/files.svg")
-        : null;
+    : isPrReviewTab
+      ? "mods/cognivisor-tabs/icons/pr.svg"
+      : isGitTab
+        ? "mods/cognivisor-tabs/icons/git.svg"
+        : isFilesTab
+          ? (openFileEntry?.iconPath || "mods/cognivisor-tabs/icons/files.svg")
+          : null;
   return {
     isFilesTab,
     isReviewTab,
+    isPrReviewTab,
     isGitTab,
     isViewerTab,
     modIconPath,
-    usesAccentTint: isReviewTab || isGitTab,
+    usesAccentTint: isReviewTab || isPrReviewTab || isGitTab,
   };
 }
 

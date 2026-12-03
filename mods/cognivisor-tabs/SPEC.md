@@ -14,7 +14,7 @@ tags: [mod, tabs, navigation, auto-naming]
 The `submodule-mod-cognivisor-tabs` implements the full-width `36px` Warp-style top tab bar (`#tabs`) for `layouts/cognivisor.json` (`[[module-layouts]]`, `[[module-mods]]`). Evolving Herdr's core `tabs` view with flush architectural flat tabs separated by `1px` hairlines and dynamic `theme()` tokens, it preserves native Herdr window dragging (`window_drag: true`), macOS traffic-light padding, Windows/Linux window buttons, tab selection/drag-reordering, hover/active close controls, right-click tab context menus, and flush `+ ▾` `new-menu` creation while providing:
 
 1. **Left Chrome Cluster:** Sidebar visibility toggle (`#sidebar-toggle`, toggling `#sidebar` via `layout.show` / `layout.hide`) and quick workspace/command picker trigger (`#quick-picker`, `mod.open:picker`), separated from the tab strip by a full-height `1px` vertical hairline.
-2. **Right Utility & Three-Panel Switcher:** Search Everywhere trigger (`#search-everywhere`, `mod.open:files-search`) plus flat toggle buttons for `#panel-body` stack children (`files` -> `Files`, `changes` -> `Review`, `git` -> `Git`), alongside native window controls when enabled.
+2. **Right Utility & Panel Switcher:** Search Everywhere trigger (`#search-everywhere`, `mod.open:files-search`) plus flat toggle buttons for `#panel-body` stack children (`files` -> `Files`, `changes` -> `Review`, `pr` -> `PR`, `git` -> `Git`), alongside native window controls when enabled.
 3. **Space Panel Persistence (`cognivisor.spacePanels`):** Zero-`localStorage` per-space panel memory stored on Herdr's persisted reactive bus (`shared("cognivisor.spacePanels")`).
 4. **Organic Tab Auto-Naming & Inline Rename:** Non-blocking, cooldown-throttled (`8000ms`) detection of generic/unnamed agent tabs using `hc get` / `hc read` and lock-free `git rev-parse --abbrev-ref HEAD` to derive concise Jira-key + prompt/branch titles via `run("tab.rename")`, plus double-click inline `Input` renaming (`Enter` saves with `manualTitle: true`, `Esc` cancels).
 
@@ -30,10 +30,10 @@ The `submodule-mod-cognivisor-tabs` implements the full-width `36px` Warp-style 
   - Registered mod identifier: `cognivisor-tabs` (primary `#tabs` strip plus right-click `tabMenu: true` popup context menu offering `Rename`, `New tab`, `Split right`, `Split down`, `Zoom pane`/`Restore pane`, `Close pane`, and `Close tab`).
   - Layout slot: `#tabs` (`36px`, `window_drag: true`) in `layouts/cognivisor.json`.
   - Shared state channels:
-    - Reads/writes `cognivisor.spacePanels`: `Record<spaceId, "files" | "changes" | "git" | null>`.
+    - Reads/writes `cognivisor.spacePanels`: `Record<spaceId, "files" | "changes" | "pr" | "git" | null>`.
     - Reads/writes `cognivisor.flows`: `Record<tabId, CognivisorFlowTabState>` (`ticket`, `derivedTitle`, `autoNamed`, `manualTitle`, `leadTerminal`, `reviewedServices`, `sessionRepos`, `updatedAt`).
-    - Reads `cognivisor.openFileTabs`: `Record<tabId, OpenFileTabMeta>` to display semantic file-type icons and path tooltips on non-terminal `files-search` tabs alongside `changes-review` (`changes.svg`) and `git-history` (`git.svg`) viewer tab icons (via `classifyViewerTab` with accent tint) and quick one-click close buttons.
-    - Enables `#panel-body` module toggles (`["files", "changes", "git"]`).
+    - Reads `cognivisor.openFileTabs`: `Record<tabId, OpenFileTabMeta>` to display semantic file-type icons and path tooltips on non-terminal `files-search` tabs alongside `changes-review` (`changes.svg`), `pr-review` (`pr.svg`), and `git-history` (`git.svg`) viewer tab icons (via `classifyViewerTab` with accent tint) and quick one-click close buttons.
+    - Enables `#panel-body` module toggles (`["files", "changes", "pr", "git"]`).
   - Herdr command invocations: `tab.select`, `tab.move`, `tab.close`, `tab.rename`, `tab.new`, `tab.next`, `tab.prev`, `pane.split`, `pane.zoom`, `pane.close`, `layout.select`, `layout.show`, `layout.hide`, `mod.open` (`picker`, `files-search`), `window.minimize`, `window.maximize`, `window.close`.
 - **Allowed deps:**
   - `gpui-kit`: `View`, `div`, `svg`, `image`.

@@ -94,11 +94,12 @@ describe("cognivisor-tabs tab-logic", () => {
     assert.equal(cleanBranchSlug("develop", null), "");
   });
 
-  test("classifyViewerTab detects git-history, changes-review, files-search, and terminal tabs", () => {
+  test("classifyViewerTab detects git-history, changes-review, pr-review, files-search, and terminal tabs", () => {
     const gitTab = classifyViewerTab([{ id: "p1", mod: "git-history" }], null);
     assert.deepEqual(gitTab, {
       isFilesTab: false,
       isReviewTab: false,
+      isPrReviewTab: false,
       isGitTab: true,
       isViewerTab: true,
       modIconPath: "mods/cognivisor-tabs/icons/git.svg",
@@ -109,9 +110,21 @@ describe("cognivisor-tabs tab-logic", () => {
     assert.deepEqual(reviewTab, {
       isFilesTab: false,
       isReviewTab: true,
+      isPrReviewTab: false,
       isGitTab: false,
       isViewerTab: true,
       modIconPath: "mods/cognivisor-tabs/icons/changes.svg",
+      usesAccentTint: true,
+    });
+
+    const prTab = classifyViewerTab([{ id: "p5", mod: "pr-review" }], null);
+    assert.deepEqual(prTab, {
+      isFilesTab: false,
+      isReviewTab: false,
+      isPrReviewTab: true,
+      isGitTab: false,
+      isViewerTab: true,
+      modIconPath: "mods/cognivisor-tabs/icons/pr.svg",
       usesAccentTint: true,
     });
 
@@ -122,6 +135,7 @@ describe("cognivisor-tabs tab-logic", () => {
     assert.deepEqual(filesTab, {
       isFilesTab: true,
       isReviewTab: false,
+      isPrReviewTab: false,
       isGitTab: false,
       isViewerTab: true,
       modIconPath: "mods/files-search/icons/file-types/javascript.svg",
@@ -132,6 +146,7 @@ describe("cognivisor-tabs tab-logic", () => {
     assert.deepEqual(termTab, {
       isFilesTab: false,
       isReviewTab: false,
+      isPrReviewTab: false,
       isGitTab: false,
       isViewerTab: false,
       modIconPath: null,

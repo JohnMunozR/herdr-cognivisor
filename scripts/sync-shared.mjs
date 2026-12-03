@@ -12,6 +12,7 @@ const SHARED_TARGETS = [
     targets: [
       "mods/files-search/code-wrap.js",
       "mods/changes-review/code-wrap.js",
+      "mods/pr-review/code-wrap.js",
       "mods/git-history/code-wrap.js",
     ],
   },
@@ -20,6 +21,7 @@ const SHARED_TARGETS = [
     targets: [
       "mods/files-search/code-syntax.js",
       "mods/changes-review/code-syntax.js",
+      "mods/pr-review/code-syntax.js",
       "mods/git-history/code-syntax.js",
     ],
   },
@@ -28,6 +30,7 @@ const SHARED_TARGETS = [
     targets: [
       "mods/files-search/markdown-syntax.js",
       "mods/changes-review/markdown-syntax.js",
+      "mods/pr-review/markdown-syntax.js",
       "mods/git-history/markdown-syntax.js",
     ],
   },
@@ -36,6 +39,7 @@ const SHARED_TARGETS = [
     targets: [
       "mods/files-search/markdown-view-logic.js",
       "mods/changes-review/markdown-view-logic.js",
+      "mods/pr-review/markdown-view-logic.js",
       "mods/git-history/markdown-view-logic.js",
     ],
   },
@@ -44,6 +48,7 @@ const SHARED_TARGETS = [
     targets: [
       "mods/files-search/markdown-view.js",
       "mods/changes-review/markdown-view.js",
+      "mods/pr-review/markdown-view.js",
       "mods/git-history/markdown-view.js",
     ],
   },
@@ -59,6 +64,7 @@ const SHARED_TARGETS = [
     source: "shared/dropdown-logic.js",
     targets: [
       "mods/files-search/dropdown-logic.js",
+      "mods/pr-review/dropdown-logic.js",
       "mods/git-history/dropdown-logic.js",
     ],
   },
@@ -66,6 +72,7 @@ const SHARED_TARGETS = [
     source: "shared/dropdown.js",
     targets: [
       "mods/files-search/dropdown.js",
+      "mods/pr-review/dropdown.js",
       "mods/git-history/dropdown.js",
     ],
   },
@@ -98,6 +105,7 @@ const SHARED_TARGETS = [
     targets: [
       "mods/files-search/diagnostics-logic.js",
       "mods/changes-review/diagnostics-logic.js",
+      "mods/pr-review/diagnostics-logic.js",
       "mods/git-history/diagnostics-logic.js",
       "mods/cognivisor-tabs/diagnostics-logic.js",
       "mods/cognivisor-status/diagnostics-logic.js",
@@ -110,6 +118,7 @@ const SHARED_TARGETS = [
     targets: [
       "mods/files-search/diagnostics.js",
       "mods/changes-review/diagnostics.js",
+      "mods/pr-review/diagnostics.js",
       "mods/git-history/diagnostics.js",
       "mods/cognivisor-tabs/diagnostics.js",
       "mods/cognivisor-status/diagnostics.js",

@@ -18,25 +18,27 @@ Mods run as QuickJS JavaScript modules utilizing `gpui-kit` and `gpui-base` decl
 ## Boundary
 
 - **Owns:**
-  - Active mod packages under `mods/*` (`files-search`, `changes-review`, `git-history`, `cognivisor-tabs`, `cognivisor-status`, `cognivisor-sidebar`, `cognivisor-modals`; legacy `mods/cognivisor-flow` excluded from `layouts/cognivisor.json` and cleaned up on install).
+  - Active mod packages under `mods/*` (`files-search`, `changes-review`, `pr-review`, `git-history`, `cognivisor-tabs`, `cognivisor-status`, `cognivisor-sidebar`, `cognivisor-modals`; legacy `mods/cognivisor-flow` excluded from `layouts/cognivisor.json` and cleaned up on install).
   - Manifest definitions (`mod.json`) and mod registration schemas.
-  - Mod view components (`main.js`, `code-viewer.js`), intra-mod pure logic modules (`indexer.js`, `symbol-index.js`, `search-logic.js`, `tree-logic.js`, `session-baseline.js`, `review-logic.js`, `graph-logic.js`, `diff-logic.js`, `repo-logic.js`, `tab-logic.js`, `sidebar-logic.js`, `modals-logic.js`), and synced `[[module-shared]]` runtime copies (`code-wrap.js`, `code-syntax.js`, `code-nav-logic.js`, `code-nav-js.js`, `code-nav-python.js`, `code-nav-java.js`, `markdown-syntax.js`, `markdown-view-logic.js`, `markdown-view.js`, `dropdown-logic.js`, `dropdown.js`, `diagnostics-logic.js`, `diagnostics.js`).
-  - Shared state event namespaces (`cognivisor.*`, `files-search.*`, `changes-review.*`, `git-history.*`) and cross-mod protocol contracts.
+  - Mod view components (`main.js`, `code-viewer.js`), intra-mod pure logic modules (`indexer.js`, `symbol-index.js`, `search-logic.js`, `tree-logic.js`, `session-baseline.js`, `review-logic.js`, `pr-logic.js`, `graph-logic.js`, `diff-logic.js`, `repo-logic.js`, `tab-logic.js`, `sidebar-logic.js`, `modals-logic.js`), and synced `[[module-shared]]` runtime copies (`code-wrap.js`, `code-syntax.js`, `code-nav-logic.js`, `code-nav-js.js`, `code-nav-python.js`, `code-nav-java.js`, `markdown-syntax.js`, `markdown-view-logic.js`, `markdown-view.js`, `dropdown-logic.js`, `dropdown.js`, `diagnostics-logic.js`, `diagnostics.js`).
+  - Shared state event namespaces (`cognivisor.*`, `files-search.*`, `changes-review.*`, `pr-review.*`, `git-history.*`) and cross-mod protocol contracts.
 - **Public surface:**
   - Active mod directories installed into `$HERDR_APP_HOME/mods/`:
     - `mods/files-search`: Flush docked session-scoped multi-repo file tree and floating Search Everywhere overlay.
     - `mods/changes-review`: Per-service Git branch/diff inspector, file-level `Approve` / `Approved ✓` review tracking (`reviewedFiles`) with automatic check invalidation and organic service pill status (`pending | has_notes | approved`), and `leadTerminal`-prioritized agent dispatch.
+    - `mods/pr-review`: Single-repo zero-checkout PR branch-vs-base diff reviewer (`#pr`) and single reusable `#main` PR Review tab with branch selectors, `git fetch`, `Approve` / `Approved ✓` checklist, and inline review notes (copy Markdown / send to agent).
     - `mods/git-history`: Flush docked all-repo topological commit graph (`#git`) and single reusable `#main` Before/After commit diff comparison tab.
-    - `mods/cognivisor-tabs`: Full-width `36px` Warp top tab bar with sidebar toggle, quick picker, flush hairline-separated tabs, right-click tab/pane context menu (`Split right`, `Split down`, `Zoom pane`, `Close pane`, `Close tab`), organic Jira/prompt auto-naming, inline rename, `Files`/`Review`/`Git` toggles, and `cognivisor.spacePanels` persistence.
+    - `mods/cognivisor-tabs`: Full-width `36px` Warp top tab bar with sidebar toggle, quick picker, flush hairline-separated tabs, right-click tab/pane context menu (`Split right`, `Split down`, `Zoom pane`, `Close pane`, `Close tab`), organic Jira/prompt auto-naming, inline rename, `Files`/`Review`/`PR`/`Git` toggles, and `cognivisor.spacePanels` persistence.
     - `mods/cognivisor-status`: Full-width `26px` `#status` micro-chip telemetry bar displaying host machine, service/dirty counts, quick `Files` toggle, active folder/branch, agent activity, diagnostics export, and palette trigger.
     - `mods/cognivisor-sidebar`: Warp Drive-style left sidebar replacing built-in `workspace-chrome`, `spaces`, and `agents` across `role: "header" | "spaces" | "agents" | "footer"` plus `sortMenu` popup.
     - `mods/cognivisor-modals`: Unified Warp-styled modal, menu, picker, and toast suite (`confirm`, `prompt`, `toast`, `terminal-menu`, `space-menu`, `new-menu`, `picker`) wired via layout root hooks and Cognivisor UI triggers.
   - Mod command endpoints & keybindings:
-    - `mod.open:files-search` (bound to `ctrl-p` and `alt-f` in `keys.json` and `install.sh`; no global shortcut is bound for `git-history` in `keys.json` by default).
-    - `layout.select --stack panel-body --child files|changes|git`.
+    - `mod.open:files-search` (bound to `ctrl-p` and `alt-f` in `keys.json` and `install.sh`; no global shortcut is bound for `git-history` or `pr-review` in `keys.json` by default).
+    - `layout.select --stack panel-body --child files|changes|pr|git`.
   - Reactive shared state channels:
     - `files-search.select`, `files-search.customSize`
     - `changes-review.activeDiff`
+    - `pr-review.activeDiff`, `pr-review.selection`, `pr-review.reviewed`, `pr-review.notes`
     - `git-history.activeDiff`, `git-history.selectedRepo`
     - `cognivisor.services`, `cognivisor.activeService`, `cognivisor.flows`, `cognivisor.spacePanels`, `cognivisor.spaceAgentTabs`, `cognivisor.openFileTabs`, `cognivisor.reviewNotes`
 - **Allowed deps:**
@@ -69,6 +71,7 @@ Mods run as QuickJS JavaScript modules utilizing `gpui-kit` and `gpui-base` decl
 | :--- | :--- | :--- |
 | `submodule-mod-files-search` | Dual-mode file tree panel and floating Search Everywhere overlay (`files-search-win`) with ripgrep live search and shared file selection | Active (`[[submodule-mod-files-search]]`) |
 | `submodule-mod-changes-review` | Multi-repo Git diff viewer, file-level review tracking (`Approve` / `Approved ✓`) with organic service status & automatic invalidation, inline notes, and `leadTerminal` dispatch | Active (`[[submodule-mod-changes-review]]`, extended by `[[spec-lifecycle]]`) |
+| `submodule-mod-pr-review` | Single-repo zero-checkout PR branch-vs-base diff reviewer (`#pr`), branch dropdowns, `git fetch`, `Approve` / `Approved ✓` checklist, and inline review notes (copy Markdown / send to agent) | Active (`[[submodule-mod-pr-review]]`) |
 | `submodule-mod-git-history` | All-repo topological commit graph (`#git`) and single reusable `#main` Before/After commit diff viewer | Active (`[[submodule-mod-git-history]]`, extended by `[[spec-lifecycle]]`) |
 | `submodule-mod-cognivisor-tabs` | Full-width `36px` Warp tab strip, sidebar toggle, generic-name detection, Jira/prompt/branch auto-naming, inline rename, `Files`/`Review`/`Git` toggles, and `cognivisor.spacePanels` sync | Active (`[[submodule-mod-cognivisor-tabs]]`) |
 | `submodule-mod-cognivisor-status` | Full-width `26px` `#status` micro-chip telemetry bar rendering machine, service/dirty count, active folder/branch, agents, diagnostics export, and palette hint | Active (`[[submodule-mod-cognivisor-status]]`) |

@@ -14,7 +14,7 @@
 
 set -euo pipefail
 
-MODS=(files-search changes-review git-history cognivisor-tabs cognivisor-status cognivisor-sidebar cognivisor-modals)
+MODS=(files-search changes-review pr-review git-history cognivisor-tabs cognivisor-status cognivisor-sidebar cognivisor-modals)
 LEGACY_MODS=(mesh-tabs mesh-status mesh-flow mesh-test mesh-ship cognivisor-flow cognivisor-test cognivisor-ship cognivisor-pane)
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -200,14 +200,19 @@ for mod in "${MODS[@]}"; do
       cp "$pkg_root/shared/$shared_diag" "$target_mods/$mod/$shared_diag"
     fi
   done
-  if [ "$mod" = "files-search" ] || [ "$mod" = "changes-review" ] || [ "$mod" = "git-history" ]; then
-    for shared_file in code-wrap.js code-syntax.js markdown-syntax.js markdown-view-logic.js markdown-view.js session-repos-logic.js; do
+  if [ "$mod" = "files-search" ] || [ "$mod" = "changes-review" ] || [ "$mod" = "pr-review" ] || [ "$mod" = "git-history" ]; then
+    for shared_file in code-wrap.js code-syntax.js markdown-syntax.js markdown-view-logic.js markdown-view.js; do
       if [ -f "$pkg_root/shared/$shared_file" ]; then
         cp "$pkg_root/shared/$shared_file" "$target_mods/$mod/$shared_file"
       fi
     done
   fi
-  if [ "$mod" = "files-search" ] || [ "$mod" = "git-history" ]; then
+  if [ "$mod" = "files-search" ] || [ "$mod" = "changes-review" ] || [ "$mod" = "git-history" ]; then
+    if [ -f "$pkg_root/shared/session-repos-logic.js" ]; then
+      cp "$pkg_root/shared/session-repos-logic.js" "$target_mods/$mod/session-repos-logic.js"
+    fi
+  fi
+  if [ "$mod" = "files-search" ] || [ "$mod" = "pr-review" ] || [ "$mod" = "git-history" ]; then
     for shared_file in dropdown-logic.js dropdown.js; do
       if [ -f "$pkg_root/shared/$shared_file" ]; then
         cp "$pkg_root/shared/$shared_file" "$target_mods/$mod/$shared_file"

@@ -31,6 +31,7 @@ const READ_GIT = [
 const PANEL_DEFS = [
   { id: "files", label: "Files", icon: "mods/cognivisor-tabs/icons/files.svg" },
   { id: "changes", label: "Review", icon: "mods/cognivisor-tabs/icons/changes.svg" },
+  { id: "pr", label: "PR", icon: "mods/cognivisor-tabs/icons/pr.svg" },
   { id: "git", label: "Git", icon: "mods/cognivisor-tabs/icons/git.svg" },
 ];
 

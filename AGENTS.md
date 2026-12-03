@@ -15,6 +15,7 @@ This repository is strictly governed by the **Fractal Spec-Graph** (`goal-and-re
   - `shared/SPEC.md` for canonical shared pure engines and GPUI UI adapters (`[[module-shared]]`).
   - `mods/SPEC.md` for the catalog of registered mods (`[[module-mods]]`).
   - `mods/changes-review/SPEC.md` for line-by-line diff review and agent feedback dispatch (`[[submodule-mod-changes-review]]`).
+  - `mods/pr-review/SPEC.md` for single-repo zero-checkout PR branch-vs-base diff review (`[[submodule-mod-pr-review]]`).
   - `mods/files-search/SPEC.md` for the IntelliJ-style Search Everywhere overlay and file tree viewer (`[[submodule-mod-files-search]]`).
   - `mods/git-history/SPEC.md` for the read-only GitKraken-style commit graph and Before/After comparison viewer (`[[submodule-mod-git-history]]`).
   - `mods/cognivisor-tabs/SPEC.md` for the workspace tab strip, auto-naming, and `Files`/`Review`/`Git` panel switcher (`[[submodule-mod-cognivisor-tabs]]`).
@@ -54,6 +55,7 @@ Modularity in `herdr-cognivisor` is strict, declarative, and fractal:
          ├── `module-shared` (`shared/SPEC.md` — canonical reusable engines and GPUI UI adapters)
          └── `module-mods` (`mods/SPEC.md` — installed mod manifests and components)
              ├── `submodule-mod-changes-review` (`mods/changes-review/SPEC.md`)
+             ├── `submodule-mod-pr-review` (`mods/pr-review/SPEC.md`)
              ├── `submodule-mod-files-search` (`mods/files-search/SPEC.md`)
              ├── `submodule-mod-git-history` (`mods/git-history/SPEC.md`)
              ├── `submodule-mod-cognivisor-tabs` (`mods/cognivisor-tabs/SPEC.md`)

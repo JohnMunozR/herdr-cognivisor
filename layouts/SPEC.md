@@ -4,7 +4,7 @@ type: module-design
 status: active
 title: Herdr Cognivisor Layout Definition (layouts/cognivisor.json)
 parent: architecture
-references: [module-mods, submodule-mod-changes-review, submodule-mod-files-search, submodule-mod-git-history, submodule-mod-cognivisor-tabs, submodule-mod-cognivisor-status, submodule-mod-cognivisor-sidebar, submodule-mod-cognivisor-modals, spec-lifecycle]
+references: [module-mods, submodule-mod-changes-review, submodule-mod-pr-review, submodule-mod-files-search, submodule-mod-git-history, submodule-mod-cognivisor-tabs, submodule-mod-cognivisor-status, submodule-mod-cognivisor-sidebar, submodule-mod-cognivisor-modals, spec-lifecycle]
 covers: [layout-tree, panel-stack, workspace-blocks, status-bar]
 tags: [layout, herdr, ui-shell, lifecycle, warp]
 ---
@@ -13,7 +13,7 @@ tags: [layout, herdr, ui-shell, lifecycle, warp]
 
 The `module-layouts` defines the declarative user interface tree for Herdr in `layouts/cognivisor.json`. It coordinates an edge-to-edge, Warp-inspired desktop workspace partitioned solely by crisp `1px` `border` hairlines: a full-width top tab bar (`#tabs`), a middle workspace row combining the collapsible Warp Drive-style left sidebar (`#sidebar`), primary terminal execution canvas (`#main`), and collapsible multi-service side-panel stack (`#panel`), plus a full-width slim telemetry status bar (`#status`).
 
-In the `cognivisor` layout, the shell chrome, root modal hooks (`terminal_menu`, `toast`), and side-panel stack bind natively to the 7 active workspace mods (`[[module-mods]]`, `[[spec-lifecycle]]`): `cognivisor-tabs`, `cognivisor-sidebar`, `cognivisor-modals`, `files-search`, `changes-review`, `git-history`, and `cognivisor-status`. Pane split, zoom, and close actions are consolidated in `cognivisor-tabs`'s right-click tab context menu rather than an in-pane header overlay.
+In the `cognivisor` layout, the shell chrome, root modal hooks (`terminal_menu`, `toast`), and side-panel stack bind natively to the 8 active workspace mods (`[[module-mods]]`, `[[spec-lifecycle]]`): `cognivisor-tabs`, `cognivisor-sidebar`, `cognivisor-modals`, `files-search`, `changes-review`, `pr-review`, `git-history`, and `cognivisor-status`. Pane split, zoom, and close actions are consolidated in `cognivisor-tabs`'s right-click tab context menu rather than an in-pane header overlay.
 
 ## Boundary
 
@@ -29,16 +29,17 @@ In the `cognivisor` layout, the shell chrome, root modal hooks (`terminal_menu`,
     - `#sidebar`: Collapsible `244px` left navigation drawer (`mod: "cognivisor-sidebar"`).
     - `#main`: Edge-to-edge headerless primary terminal pane container with `gap: 1`, `radius: 0`, and unfocused `veil: 0.25`.
     - `#panel`: Collapsible flush right-hand auxiliary drawer.
-    - `#panel-body`: Mutually exclusive view stack housing `#files`, `#changes`, and `#git`.
+    - `#panel-body`: Mutually exclusive view stack housing `#files`, `#changes`, `#pr`, and `#git`.
     - `#status`: Full-width `26px` bottom telemetry bar (`mod: "cognivisor-status"`).
   - Command targets:
     - `layout.show --id sidebar` / `layout.hide --id sidebar` / `layout.resize --id sidebar`
     - `layout.show --id panel` / `layout.hide --id panel`
     - `layout.select --stack panel-body --child files`
     - `layout.select --stack panel-body --child changes`
+    - `layout.select --stack panel-body --child pr`
     - `layout.select --stack panel-body --child git`
 - **Allowed deps:**
-  - Active Cognivisor extension mods (`[[module-mods]]`): `[[submodule-mod-cognivisor-tabs]]`, `[[submodule-mod-cognivisor-sidebar]]`, `[[submodule-mod-cognivisor-modals]]`, `[[submodule-mod-files-search]]`, `[[submodule-mod-changes-review]]`, `[[submodule-mod-git-history]]`, `[[submodule-mod-cognivisor-status]]`.
+  - Active Cognivisor extension mods (`[[module-mods]]`): `[[submodule-mod-cognivisor-tabs]]`, `[[submodule-mod-cognivisor-sidebar]]`, `[[submodule-mod-cognivisor-modals]]`, `[[submodule-mod-files-search]]`, `[[submodule-mod-changes-review]]`, `[[submodule-mod-pr-review]]`, `[[submodule-mod-git-history]]`, `[[submodule-mod-cognivisor-status]]`.
   - Root-level Herdr overlay hooks: `"terminal_menu": "cognivisor-modals"` and `"toast": "cognivisor-modals"`.
   - Remaining Herdr built-in dialogs invoked for specialized flows (`worktree`, `machine-add`).
 - **Forbidden:**
@@ -67,6 +68,7 @@ root (column, resizable: false, divider: 1px border)
 │           └── panel-body (stack, active: "files")
 │               ├── files (block, mod: "files-search")
 │               ├── changes (block, mod: "changes-review")
+│               ├── pr (block, mod: "pr-review")
 │               └── git (block, mod: "git-history")
 ├── status (block, height: 26px, mod: "cognivisor-status")
 └── files-indexer (block, height: 0px, mod: "files-search", props: { role: "indexer" })
@@ -87,9 +89,10 @@ root (column, resizable: false, divider: 1px border)
 | `work-body` | `row` | Flex remaining (`padding: 0`, `gap: 0`) | Edge-to-edge split containing primary terminal canvas and flush right drawer |
 | `main` | `block` | Flex 1 | Headerless primary active terminal and split panes (`radius: 0`, `gap: 1`, `veil: 0.25`; split/zoom/close via tab right-click menu) |
 | `panel` | `column` | `px: 420` (300-960 bounds) | Collapsible flush side panel drawer (defaults to `hidden: true`) |
-| `panel-body` | `stack` | 100% of panel | Mutually exclusive stack switching between `#files`, `#changes`, and `#git` |
+| `panel-body` | `stack` | 100% of panel | Mutually exclusive stack switching between `#files`, `#changes`, `#pr`, and `#git` |
 | `files` | `block` | Stack item | Renders `files-search` in flush docked file-tree mode |
 | `changes` | `block` | Stack item | Renders `changes-review` per-service diff, checklist, and commit drawer |
+| `pr` | `block` | Stack item | Renders `pr-review` single-repo zero-checkout PR branch-vs-base diff reviewer |
 | `git` | `block` | Stack item | Renders `git-history` topological commit graph and per-commit modified files inspector |
 | `status` | `block` | `px: 26` | Full-width bottom telemetry bar rendering `cognivisor-status` micro-chips |
 | `files-indexer` | `block` | `px: 0` | Headless `files-search` (`props.role = "indexer"`) agent-gated workspace file+directory indexer |
