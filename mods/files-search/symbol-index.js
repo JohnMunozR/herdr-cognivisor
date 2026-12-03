@@ -4,6 +4,7 @@ import * as fsPromises from "fs/promises";
 
 const { mkdir, readFile, writeFile } = fsPromises;
 const fsStat = typeof fsPromises.stat === "function" ? fsPromises.stat : null;
+const fsReaddir = typeof fsPromises.readdir === "function" ? fsPromises.readdir : null;
 import * as jsNav from "./code-nav-js.js";
 import * as pythonNav from "./code-nav-python.js";
 import * as javaNav from "./code-nav-java.js";
@@ -115,6 +116,41 @@ const KNOWN_JAVA_EXTERNAL_PREFIXES = [
   "org.ietf.",
 ];
 
+const KNOWN_JAVA_THIRD_PARTY_PREFIXES = [
+  "org.springframework.",
+  "lombok.",
+  "org.slf4j.",
+  "org.apache.",
+  "com.fasterxml.",
+  "io.swagger.",
+  "io.micrometer.",
+  "org.junit.",
+  "org.mockito.",
+  "reactor.",
+  "io.netty.",
+  "org.hibernate.",
+];
+
+const JAVA_SUBMODULE_ROOTS_CACHE = new Map();
+const JAVA_SUBMODULE_CACHE_TTL_MS = 60_000;
+const JAVA_SUBMODULE_CACHE_MAX = 32;
+const JAVA_SUBMODULE_SKIP_DIRS = new Set([
+  ".git", "target", "build", "out", "dist", "node_modules", ".gradle", ".idea", ".mvn", "src", "docs", "scripts",
+]);
+
+function isKnownJavaExternalLibraryFqn(fqn, currentPackageName = "") {
+  const clean = String(fqn || "").trim();
+  if (!clean) return false;
+  if (KNOWN_JAVA_EXTERNAL_PREFIXES.some((p) => clean.startsWith(p))) return true;
+  // Never treat a package sharing the first 2 segments with the current file (e.g. `com.global.*`) as external.
+  const curParts = String(currentPackageName || "").trim().split(".").filter(Boolean);
+  const fqnParts = clean.split(".").filter(Boolean);
+  if (curParts.length >= 2 && fqnParts.length >= 2 && curParts[0] === fqnParts[0] && curParts[1] === fqnParts[1]) {
+    return false;
+  }
+  return KNOWN_JAVA_THIRD_PARTY_PREFIXES.some((p) => clean.startsWith(p));
+}
+
 const KNOWN_PY_STDLIB = new Set([
   "abc", "argparse", "asyncio", "base64", "collections", "concurrent", "contextlib",
   "copy", "csv", "ctypes", "dataclasses", "datetime", "decimal", "enum", "functools",
@@ -140,6 +176,7 @@ export function resetSymbolIndexCache() {
   SOURCE_PROBE_CACHE.clear();
   JS_CONFIG_CACHE.clear();
   READ_TEXT_INFLIGHT.clear();
+  JAVA_SUBMODULE_ROOTS_CACHE.clear();
 }
 
 export function getNavLanguageAnalyzer(langOrPath) {
@@ -237,13 +274,20 @@ function isAbsoluteFsPath(p) {
   return s.startsWith("/") || /^[A-Za-z]:\//.test(s);
 }
 
+function isWindowsDrivePathStr(p) {
+  return /^[A-Za-z]:(?:\/|$)/.test(String(p || ""));
+}
+
 function isPathInsideRoot(filePath, rootPath) {
   const f = normPathStr(filePath);
   const r = normPathStr(rootPath);
   if (!f || !r) return false;
-  if (f === r) return true;
-  if (r === "/") return f.startsWith("/");
-  return f.startsWith(`${r}/`);
+  const caseInsensitive = isWindowsDrivePathStr(f) || isWindowsDrivePathStr(r);
+  const cf = caseInsensitive ? f.toLowerCase() : f;
+  const cr = caseInsensitive ? r.toLowerCase() : r;
+  if (cf === cr) return true;
+  if (cr === "/") return cf.startsWith("/");
+  return cf.startsWith(`${cr}/`);
 }
 
 function toServiceRelPath(serviceRoot, filePath) {
@@ -251,9 +295,12 @@ function toServiceRelPath(serviceRoot, filePath) {
   const f = normPathStr(filePath);
   if (!f) return "";
   if (!r) return f.replace(/^\/+/, "");
-  if (f === r) return "";
-  if (r === "/" && f.startsWith("/")) return f.slice(1);
-  if (f.startsWith(`${r}/`)) return f.slice(r.length + 1);
+  const caseInsensitive = isWindowsDrivePathStr(f) || isWindowsDrivePathStr(r);
+  const cf = caseInsensitive ? f.toLowerCase() : f;
+  const cr = caseInsensitive ? r.toLowerCase() : r;
+  if (cf === cr) return "";
+  if (cr === "/" && cf.startsWith("/")) return f.slice(1);
+  if (cf.startsWith(`${cr}/`)) return f.slice(r.length + 1);
   return f;
 }
 
@@ -1206,9 +1253,22 @@ export async function warmFileImports({
   return warmedCount;
 }
 
+function getIndexedFilesForRoot(indexedFilesByRoot, normRoot) {
+  if (!normRoot || !indexedFilesByRoot || typeof indexedFilesByRoot.get !== "function") return null;
+  const exact = indexedFilesByRoot.get(normRoot);
+  if (exact) return exact;
+  if (isWindowsDrivePathStr(normRoot) && typeof indexedFilesByRoot.entries === "function") {
+    const lowerTarget = normRoot.toLowerCase();
+    for (const [k, v] of indexedFilesByRoot.entries()) {
+      if (normPathStr(k).toLowerCase() === lowerTarget) return v;
+    }
+  }
+  return null;
+}
+
 function buildProbeSetChecker(service, ioOpts) {
   const root = normPathStr(service?.root || "");
-  const raw = root && ioOpts.indexedFilesByRoot?.get ? ioOpts.indexedFilesByRoot.get(root) : null;
+  const raw = getIndexedFilesForRoot(ioOpts?.indexedFilesByRoot, root);
   if (!raw) return null;
   let overlaySet = null;
   let size = 0;
@@ -1959,10 +2019,12 @@ async function resolvePythonImportChain({
 function inferJavaSourceRoots(currentFilePath, packageName, serviceRoot) {
   const roots = [];
   const seen = new Set();
+  const isWin = isWindowsDrivePathStr(currentFilePath) || isWindowsDrivePathStr(serviceRoot);
   const add = (r) => {
     const n = normPathStr(r);
-    if (n && !seen.has(n)) {
-      seen.add(n);
+    const key = isWin ? n.toLowerCase() : n;
+    if (n && !seen.has(key)) {
+      seen.add(key);
       roots.push(n);
     }
   };
@@ -1970,7 +2032,10 @@ function inferJavaSourceRoots(currentFilePath, packageName, serviceRoot) {
     const normFile = normPathStr(currentFilePath);
     const pkgRelDir = packageName.replace(/\./g, "/");
     const suffix = `/${pkgRelDir}/${basenameFs(normFile)}`;
-    if (normFile.endsWith(suffix)) {
+    const matched = isWin
+      ? normFile.toLowerCase().endsWith(suffix.toLowerCase())
+      : normFile.endsWith(suffix);
+    if (matched) {
       add(normFile.slice(0, normFile.length - suffix.length) || "/");
     }
   }
@@ -1980,6 +2045,91 @@ function inferJavaSourceRoots(currentFilePath, packageName, serviceRoot) {
       add(rel ? joinFsPath(sRoot, rel) : sRoot);
     }
   }
+  return roots;
+}
+
+/**
+ * Find any Java file inside `SERVICE_INDEX_MAP` or `ioOpts.indexedFilesByRoot` whose relative path
+ * ends with `/<relFile>` (or equals `<relFile>`). Resolves multi-module Maven/Gradle paths such as
+ * `wallet-core/src/main/java/com/global/wallet/core/service/ExchangesNumeralService.java` in O(N) memory
+ * with zero filesystem or subprocess calls.
+ */
+function findIndexedJavaSuffixPaths(relFile, service, ioOpts) {
+  const normRoot = normPathStr(service?.root || "");
+  if (!normRoot || !relFile) return [];
+  const cleanRel = normPathStr(relFile).replace(/^\/+/, "");
+  const slashRel = `/${cleanRel}`;
+  const isWin = isWindowsDrivePathStr(normRoot);
+  const cmpRel = isWin ? cleanRel.toLowerCase() : cleanRel;
+  const cmpSlashRel = isWin ? slashRel.toLowerCase() : slashRel;
+  const out = [];
+  const seen = new Set();
+  const pushRel = (r) => {
+    const clean = normPathStr(r).replace(/^\.\//, "");
+    if (!clean) return;
+    const cmp = isWin ? clean.toLowerCase() : clean;
+    if (cmp === cmpRel || cmp.endsWith(cmpSlashRel)) {
+      const abs = joinFsPath(normRoot, clean);
+      const absKey = isWin ? abs.toLowerCase() : abs;
+      if (!seen.has(absKey)) {
+        seen.add(absKey);
+        out.push(abs);
+      }
+    }
+  };
+
+  const idx = SERVICE_INDEX_MAP.get(makeServiceKey(normRoot, service?.on ?? ioOpts?.on ?? null));
+  if (idx?.files) {
+    for (const rel of idx.files.keys()) pushRel(rel);
+  }
+  const rawIndexed = getIndexedFilesForRoot(ioOpts?.indexedFilesByRoot, normRoot);
+  if (rawIndexed) {
+    if (rawIndexed instanceof Set || Array.isArray(rawIndexed)) {
+      for (const rel of rawIndexed) pushRel(rel);
+    } else if (typeof rawIndexed.keys === "function") {
+      for (const rel of rawIndexed.keys()) pushRel(rel);
+    }
+  }
+  // Prefer `src/main/java` over `src/test/java` when both exist across submodules.
+  if (out.length > 1) {
+    out.sort((a, b) => {
+      const aTest = a.includes("/src/test/") ? 1 : 0;
+      const bTest = b.includes("/src/test/") ? 1 : 0;
+      return aTest - bTest || a.length - b.length;
+    });
+  }
+  return out;
+}
+
+/**
+ * Discover 1-level Maven/Gradle submodule Java source roots (`<serviceRoot>/<module>/src/main/java`
+ * and `src/test/java`) using cached local `fsPromises.readdir` so multi-module Java navigation works
+ * immediately even before the workspace overlay index is populated.
+ */
+async function discoverJavaSubmoduleSourceRoots(service, ioOpts) {
+  const normRoot = normPathStr(service?.root || "");
+  if (!normRoot || service?.on || ioOpts?.on || !fsReaddir) return [];
+  const cacheKey = isWindowsDrivePathStr(normRoot) ? normRoot.toLowerCase() : normRoot;
+  const cached = JAVA_SUBMODULE_ROOTS_CACHE.get(cacheKey);
+  if (cached && (Date.now() - cached.ts) < JAVA_SUBMODULE_CACHE_TTL_MS) {
+    return cached.roots;
+  }
+  const roots = [];
+  try {
+    const entries = await fsReaddir(normRoot, { withFileTypes: true });
+    if (Array.isArray(entries)) {
+      for (const entry of entries) {
+        const isDir = typeof entry?.isDirectory === "function" ? entry.isDirectory() : Boolean(entry?.isDirectory);
+        const name = entry?.name || "";
+        if (!isDir || !name || name.startsWith(".") || JAVA_SUBMODULE_SKIP_DIRS.has(name)) continue;
+        roots.push(joinFsPath(normRoot, `${name}/src/main/java`));
+        roots.push(joinFsPath(normRoot, `${name}/src/test/java`));
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  setBoundedMap(JAVA_SUBMODULE_ROOTS_CACHE, cacheKey, { ts: Date.now(), roots }, JAVA_SUBMODULE_CACHE_MAX);
   return roots;
 }
 
@@ -2030,10 +2180,19 @@ async function loadJavaTypeRecord({ simpleType, originSummary, fromFilePath, ser
     const svc = candidateServices[si];
     const pkgName = originSummary?.packageName || "";
     const srcRoots = si === 0 ? inferJavaSourceRoots(fromFilePath, pkgName, svc.root) : inferJavaSourceRoots("", "", svc.root);
+    let subRoots = null;
     for (const item of candidateFqns) {
       const relFile = `${item.typeFqn.replace(/\./g, "/")}.java`;
-      const probes = srcRoots.map((sr) => joinFsPath(sr, relFile));
-      const loaded = await probeFirstReadablePath(probes, svc, ioOpts);
+      const indexedHits = findIndexedJavaSuffixPaths(relFile, svc, ioOpts);
+      const baseProbes = srcRoots.map((sr) => joinFsPath(sr, relFile));
+      const directProbes = indexedHits.length > 0 ? [...indexedHits, ...baseProbes] : baseProbes;
+      let loaded = await probeFirstReadablePath(directProbes, svc, ioOpts);
+      if (!loaded) {
+        if (subRoots === null) subRoots = await discoverJavaSubmoduleSourceRoots(svc, ioOpts);
+        if (subRoots.length > 0) {
+          loaded = await probeFirstReadablePath(subRoots.map((sr) => joinFsPath(sr, relFile)), svc, ioOpts);
+        }
+      }
       if (loaded?.summary) {
         const tRec = (loaded.summary.types || []).find((t) => t.name === item.simpleType);
         if (tRec) {
@@ -2294,10 +2453,19 @@ async function resolveJavaImportHint({ importHint, currentSummary, fromFilePath,
     for (let si = 0; si < candidateServices.length; si += 1) {
       const svc = candidateServices[si];
       const srcRoots = si === 0 ? inferJavaSourceRoots(fromFilePath, pkgName, svc.root) : inferJavaSourceRoots("", "", svc.root);
+      let subRoots = null;
       for (const item of candidateFqns) {
         const relFile = `${item.typeFqn.replace(/\./g, "/")}.java`;
-        const probes = srcRoots.map((sr) => joinFsPath(sr, relFile));
-        const loaded = await probeFirstReadablePath(probes, svc, ioOpts);
+        const indexedHits = findIndexedJavaSuffixPaths(relFile, svc, ioOpts);
+        const baseProbes = srcRoots.map((sr) => joinFsPath(sr, relFile));
+        const directProbes = indexedHits.length > 0 ? [...indexedHits, ...baseProbes] : baseProbes;
+        let loaded = await probeFirstReadablePath(directProbes, svc, ioOpts);
+        if (!loaded) {
+          if (subRoots === null) subRoots = await discoverJavaSubmoduleSourceRoots(svc, ioOpts);
+          if (subRoots.length > 0) {
+            loaded = await probeFirstReadablePath(subRoots.map((sr) => joinFsPath(sr, relFile)), svc, ioOpts);
+          }
+        }
         if (loaded) {
           const cands = await resolveJavaMemberInHierarchy({
             loaded: { ...loaded, service: svc },
@@ -2307,16 +2475,19 @@ async function resolveJavaImportHint({ importHint, currentSummary, fromFilePath,
             ioOpts,
             context,
           });
-          if (cands.length > 0) return { candidates: cands, externalPackage: null };
+          if (cands.length > 0) return { candidates: cands, externalPackage: null, deferredExternalPackage: null };
         }
       }
     }
   }
 
   if (fqn && fqn.includes(".")) {
-    return { candidates: [], externalPackage: fqn };
+    if (isKnownJavaExternalLibraryFqn(fqn, pkgName)) {
+      return { candidates: [], externalPackage: fqn, deferredExternalPackage: null };
+    }
+    return { candidates: [], externalPackage: null, deferredExternalPackage: fqn };
   }
-  return { candidates: [], externalPackage: null };
+  return { candidates: [], externalPackage: null, deferredExternalPackage: null };
 }
 
 // ---------- Level 3: Polymorphic Implementation Fan-out & Workspace Grep Fallback ----------
@@ -3092,6 +3263,7 @@ export async function resolveCrossFileNavigation(params = {}) {
   }
 
   let externalPackage = null;
+  let deferredExternalPackage = null;
   let crossCandidates = [];
 
   // Level 2: Direct import / module / package resolution (skip self-type lookup when already anchored on a local interface/abstract decl)
@@ -3139,6 +3311,7 @@ export async function resolveCrossFileNavigation(params = {}) {
       });
       crossCandidates.push(...res2.candidates);
       externalPackage = res2.externalPackage;
+      deferredExternalPackage = res2.deferredExternalPackage || null;
     }
   } else if (evalContext.isImportLine && evalContext.importModuleSpec) {
     // Cursor directly on module path string (`import ... from "./utils"`)
@@ -3327,6 +3500,6 @@ export async function resolveCrossFileNavigation(params = {}) {
 
   const allCands = [...localCands, ...crossCandidates];
   return finalizeNavigationResult(allCands, evalContext, {
-    externalPackage: allCands.length === 0 ? externalPackage : null,
+    externalPackage: allCands.length === 0 ? (externalPackage || deferredExternalPackage) : null,
   });
 }

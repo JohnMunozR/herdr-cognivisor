@@ -1518,4 +1518,101 @@ describe("files-search symbol-index cross-file & cross-service navigation", () =
     });
     assert.ok(yieldCalls >= 2, `expected cooperative yieldFn calls during parsing, got ${yieldCalls}`);
   });
+
+  test("regression: Java multi-module Maven interface method navigation (ExchangesNumeralService) resolves across submodules and Windows casing", async () => {
+    const repoRoot = path.join(tmpRoot, "ms-wallet-multimod");
+    const ctrlDir = path.join(repoRoot, "wallet-b2b/src/main/java/com/global/wallet/b2b/web/impl");
+    const svcDir = path.join(repoRoot, "wallet-core/src/main/java/com/global/wallet/core/service");
+    await fs.mkdir(ctrlDir, { recursive: true });
+    await fs.mkdir(svcDir, { recursive: true });
+
+    const ctrlPath = path.join(ctrlDir, "ExchangesNumeralB2bController.java");
+    const svcPath = path.join(svcDir, "ExchangesNumeralService.java");
+
+    const ctrlSrc = [
+      "package com.global.wallet.b2b.web.impl;",
+      "",
+      "import com.global.wallet.core.model.api.ExchangesNumeralRequest;",
+      "import com.global.wallet.core.service.ExchangesNumeralService;",
+      "import lombok.RequiredArgsConstructor;",
+      "",
+      "@RequiredArgsConstructor",
+      "public class ExchangesNumeralB2bController {",
+      "    private final ExchangesNumeralService exchangesNumeralService;",
+      "",
+      "    public void saveOrUpdateExchangesNumeral(",
+      "        ExchangesNumeralRequest exchangesNumeralRequest,",
+      "        Integer customerId,",
+      "        Integer userId,",
+      "        String email) {",
+      "        exchangesNumeralService.saveOrUpdateExchangesNumeral(",
+      "            exchangesNumeralRequest, customerId, userId, email);",
+      "    }",
+      "}",
+    ].join("\n") + "\n";
+
+    const svcSrc = [
+      "package com.global.wallet.core.service;",
+      "",
+      "import com.global.wallet.core.model.api.ExchangesNumeralRequest;",
+      "",
+      "public interface ExchangesNumeralService {",
+      "    void saveOrUpdateExchangesNumeral(",
+      "        ExchangesNumeralRequest exchangesNumeralRequest,",
+      "        Integer customerId,",
+      "        Integer userId,",
+      "        String email);",
+      "}",
+    ].join("\n") + "\n";
+
+    await fs.writeFile(ctrlPath, ctrlSrc, "utf8");
+    await fs.writeFile(svcPath, svcSrc, "utf8");
+
+    const svc = { id: "ms-wallet", name: "ms-wallet", root: repoRoot, on: null };
+    const callCol = ctrlSrc.split("\n")[15].indexOf("saveOrUpdateExchangesNumeral") + 2;
+
+    // 1. Works immediately WITHOUT indexedFilesByRoot via submodule source-root discovery
+    symIdx.resetSymbolIndexCache();
+    const resDirect = await symIdx.resolveCrossFileNavigation({
+      sourceText: ctrlSrc,
+      filePath: ctrlPath,
+      line: 16,
+      col: callCol,
+      currentRoot: repoRoot,
+      services: [svc],
+      appHomeDir,
+    });
+    assert.equal(resDirect.status, "ok", `expected ok without overlay index, got ${JSON.stringify(resDirect)}`);
+    assert.equal(path.normalize(resDirect.best.filePath), path.normalize(svcPath));
+    assert.equal(resDirect.best.line, 6);
+
+    // 2. Works via indexedFilesByRoot suffix lookup even in deeply nested custom module paths
+    symIdx.resetSymbolIndexCache();
+    const relSvc = "wallet-core/src/main/java/com/global/wallet/core/service/ExchangesNumeralService.java";
+    const indexed = new Map([[repoRoot, new Set([relSvc])]]);
+    const resIndexed = await symIdx.resolveCrossFileNavigation({
+      sourceText: ctrlSrc,
+      filePath: ctrlPath,
+      line: 16,
+      col: callCol,
+      currentRoot: repoRoot,
+      services: [svc],
+      indexedFilesByRoot: indexed,
+      appHomeDir,
+    });
+    assert.equal(resIndexed.status, "ok");
+    assert.equal(path.normalize(resIndexed.best.filePath), path.normalize(svcPath));
+    assert.equal(resIndexed.best.line, 6);
+
+    // 3. Windows drive-letter case insensitivity in findOwningService
+    const owning = symIdx.findOwningService(
+      "c:/Dev/Global66/ms-wallet/src/main/java/com/global/wallet/b2b/web/impl/ExchangesNumeralB2bController.java",
+      "C:/Dev/Global66/ms-company",
+      [
+        { id: ".", name: "ms-company", root: "C:/Dev/Global66/ms-company" },
+        { id: "../ms-wallet", name: "ms-wallet", root: "C:/Dev/Global66/ms-wallet" },
+      ],
+    );
+    assert.equal(owning.name, "ms-wallet");
+  });
 });
