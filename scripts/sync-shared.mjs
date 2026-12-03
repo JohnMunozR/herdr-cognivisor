@@ -53,6 +53,14 @@ const SHARED_TARGETS = [
     ],
   },
   {
+    source: "shared/git-blame-logic.js",
+    targets: [
+      "mods/files-search/git-blame-logic.js",
+      "mods/changes-review/git-blame-logic.js",
+      "mods/pr-review/git-blame-logic.js",
+    ],
+  },
+  {
     source: "shared/session-repos-logic.js",
     targets: [
       "mods/files-search/session-repos-logic.js",

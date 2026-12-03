@@ -3,10 +3,18 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, ScrollHandle } from "gpui-base";
 import * as fsPromises from "fs/promises";
 import {
-  spaces, panes, focused, readTextFile,
+  spaces, panes, focused, readTextFile, exec, notify,
   theme, settings, window, props,
   shared, setShared, run,
 } from "herdr";
+import {
+  BLAME_GUTTER_WIDTH,
+  BLAME_EXEC_TIMEOUT_MS,
+  buildGitBlameArgs,
+  parseGitBlamePorcelain,
+  computeContextMenuPosition,
+  createBlameCache,
+} from "./git-blame-logic.js";
 import {
   normPathStr,
   isSameOrChildPath,
@@ -155,6 +163,13 @@ export class ViewerController {
     this.viewerNoticeTask = null;
     this.viewerFocusHandle = cx.focus_handle();
     this.viewerNavDropdownScroll = ScrollHandle.new();
+    this.viewerBlameEnabled = false;
+    this.viewerBlameLoading = false;
+    this.viewerBlameMap = null;
+    this.viewerBlameKey = "";
+    this.viewerBlameGen = 0;
+    this.viewerBlameCache = createBlameCache(16);
+    this.viewerContextMenu = null;
     this.viewerScrollTop = 0;
     this.viewerPendingScrollLine = this.viewerLine || null;
 
@@ -447,18 +462,84 @@ export class ViewerController {
     if (dirty) cx.notify();
   }
 
+  toggleViewerBlame(cx) {
+    this.viewerContextMenu = null;
+    this.viewerBlameEnabled = !this.viewerBlameEnabled;
+    if (!this.viewerBlameEnabled) {
+      this.viewerBlameLoading = false;
+      cx.notify();
+      return;
+    }
+    this.loadViewerBlame(cx);
+  }
+
+  loadViewerBlame(cx) {
+    const filePath = this.viewerTargetPath || this.viewerAbsPath || this.viewerPath || "";
+    const cwd = this.viewerRoot || (filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : "");
+    if (!filePath || !cwd) {
+      this.viewerBlameLoading = false;
+      this.viewerBlameMap = null;
+      cx.notify();
+      return;
+    }
+    const cacheKey = `${cwd}|${filePath}|${this.viewerContentSeq || 0}`;
+    const cached = this.viewerBlameCache.get(cacheKey);
+    if (cached) {
+      this.viewerBlameKey = cacheKey;
+      this.viewerBlameMap = cached;
+      this.viewerBlameLoading = false;
+      cx.notify();
+      return;
+    }
+
+    this.viewerBlameKey = cacheKey;
+    this.viewerBlameLoading = true;
+    const gen = ++this.viewerBlameGen;
+    const on = this.viewerOn ?? null;
+    cx.notify();
+
+    cx.spawn(async (asyncCx) => {
+      try {
+        const opts = { cwd, timeout: BLAME_EXEC_TIMEOUT_MS };
+        if (on) opts.on = on;
+        const res = await exec("git", buildGitBlameArgs({ filePath }), opts);
+        if (this._viewerClosed || gen !== this.viewerBlameGen) return;
+        this.viewerBlameLoading = false;
+        if (res && res.code === 0 && typeof res.stdout === "string") {
+          const parsed = parseGitBlamePorcelain(res.stdout);
+          this.viewerBlameCache.set(cacheKey, parsed);
+          this.viewerBlameMap = parsed;
+        } else {
+          this.viewerBlameMap = null;
+          this.viewerBlameEnabled = false;
+          const errMsg = (res?.stderr || "File is not tracked in a Git repository").trim().slice(0, 140);
+          notify({ title: "Git Blame unavailable", body: errMsg, level: "warning" });
+        }
+      } catch (err) {
+        if (this._viewerClosed || gen !== this.viewerBlameGen) return;
+        this.viewerBlameLoading = false;
+        this.viewerBlameMap = null;
+        this.viewerBlameEnabled = false;
+        notify({ title: "Git Blame failed", body: String(err?.message || err), level: "error" });
+      }
+      asyncCx.notify();
+    });
+  }
+
   getOrBuildViewerDoc() {
     if (this.viewerError || typeof this.viewerRawText !== "string") return null;
     const targetPath = this.viewerTargetPath || "";
     const vpWidth = this.viewerViewportWidth || 760;
     const totalLinesApprox = this.viewerApproxLineCount || 1;
+    const blameW = this.viewerBlameEnabled ? BLAME_GUTTER_WIDTH + 8 : 0;
     let maxCols = this.viewerMaxCols;
     if (
       !maxCols ||
       this._viewerColsWidth !== vpWidth ||
-      this._viewerColsLines !== totalLinesApprox
+      this._viewerColsLines !== totalLinesApprox ||
+      this._viewerColsBlame !== blameW
     ) {
-      const gutterW = computeCodeGutterWidth(totalLinesApprox);
+      const gutterW = computeCodeGutterWidth(totalLinesApprox) + blameW;
       maxCols = computeWrapColumns({
         viewportWidth: vpWidth,
         gutterWidth: gutterW,
@@ -471,6 +552,7 @@ export class ViewerController {
       this.viewerMaxCols = maxCols;
       this._viewerColsWidth = vpWidth;
       this._viewerColsLines = totalLinesApprox;
+      this._viewerColsBlame = blameW;
     }
     const docKey = `${this.viewerContentSeq}::${targetPath}::${maxCols}`;
     if (this.viewerDocKey !== docKey || !this.viewerDoc) {
@@ -1373,6 +1455,18 @@ export class ViewerController {
     const canBack = canStepNavBack(this.viewerNavHistory);
     const canForward = canStepNavForward(this.viewerNavHistory);
 
+    if (this.viewerBlameEnabled && !this.viewerBlameLoading && !this._viewerClosed) {
+      const targetPath = this.viewerTargetPath || this.viewerAbsPath || this.viewerPath || "";
+      const cwd = this.viewerRoot || (targetPath.includes("/") ? targetPath.slice(0, targetPath.lastIndexOf("/")) : "");
+      const desiredBlameKey = `${cwd}|${targetPath}|${this.viewerContentSeq || 0}`;
+      if (targetPath && cwd && desiredBlameKey !== this.viewerBlameKey) {
+        this.viewerBlameKey = desiredBlameKey;
+        cx.timer.after(0, timerCx => {
+          if (!this._viewerClosed && this.viewerBlameEnabled) this.loadViewerBlame(timerCx);
+        });
+      }
+    }
+
     return v_flex()
       .id("file-viewer")
       .relative()
@@ -1388,9 +1482,28 @@ export class ViewerController {
       .on_mouse_down("left", (e, mouseCx) => {
         if (e?.bounds) this._viewerContainerBounds = e.bounds;
         if (e?.local_position) this._viewerLastPointer = e.local_position;
+        if (this.viewerContextMenu) {
+          this.viewerContextMenu = null;
+          mouseCx.notify();
+        }
         if (!this.viewerSelectTextMode && this.viewerFocusHandle) {
           try { mouseCx.focus(this.viewerFocusHandle); } catch {}
         }
+      })
+      .on_mouse_down("right", (e, rightCx) => {
+        rightCx.stop_propagation();
+        if (e?.bounds) this._viewerContainerBounds = e.bounds;
+        const pt = e?.local_position || this._viewerLastPointer || { x: 24, y: 48 };
+        const pos = computeContextMenuPosition({
+          x: pt.x,
+          y: pt.y,
+          containerWidth: Number(this._viewerContainerBounds?.width) || Number(this.viewerViewportWidth) || 760,
+          containerHeight: Number(this._viewerContainerBounds?.height) || ((Number(this.viewerViewportHeight) || 560) + 34),
+          menuWidth: 196,
+          menuHeight: 40,
+        });
+        this.viewerContextMenu = pos;
+        rightCx.notify();
       })
       .on_mouse_move((e, moveCx) => {
         if (e?.bounds) this._viewerContainerBounds = e.bounds;
@@ -1410,6 +1523,11 @@ export class ViewerController {
       })
       .on_key_down((e, keyCx) => {
         const k = e.key;
+        if ((k === "escape" || k === "Escape") && this.viewerContextMenu) {
+          this.viewerContextMenu = null;
+          keyCx.notify();
+          return;
+        }
         if (this.viewerNavDisambig) {
           const cands = this.viewerNavDisambig.candidates || [];
           const count = cands.length;
@@ -1650,6 +1768,9 @@ export class ViewerController {
                     hoveredTokenKey: this.viewerHoveredTokenKey,
                     ctrlHeld: Boolean(this.viewerCtrlHeld),
                     copiedLineNum: this.viewerCopiedLineNum,
+                    blameEnabled: Boolean(this.viewerBlameEnabled),
+                    blameMap: this.viewerBlameEnabled ? this.viewerBlameMap : null,
+                    blameLoading: Boolean(this.viewerBlameLoading),
                     onTokenHover: (nextKey, tokenKey, hoverCx) => this.handleViewerTokenHover(nextKey, tokenKey, hoverCx),
                     onTokenClick: (tokenInfo, _ev, clickCx) => this.handleViewerTokenClick(tokenInfo, clickCx),
                     onCopyLine: (lineNum, lineCx) => {
@@ -1724,6 +1845,66 @@ export class ViewerController {
               closeCx.notify();
             },
           })
+        )
+      )
+      .when(Boolean(this.viewerContextMenu), el =>
+        el.child(
+          div()
+            .id("viewer-context-menu-backdrop")
+            .absolute()
+            .top(0)
+            .left(0)
+            .size_full()
+            .on_mouse_down("left", (_e, bgCx) => {
+              bgCx.stop_propagation();
+              this.viewerContextMenu = null;
+              bgCx.notify();
+            })
+            .on_mouse_down("right", (_e, bgCx) => {
+              bgCx.stop_propagation();
+              this.viewerContextMenu = null;
+              bgCx.notify();
+            })
+            .child(
+              v_flex()
+                .id("viewer-context-menu")
+                .absolute()
+                .top(this.viewerContextMenu.top)
+                .left(this.viewerContextMenu.left)
+                .w(196)
+                .p(4)
+                .rounded(6)
+                .border_1()
+                .border_color(t.border)
+                .bg(t.raised || t.chrome || t.background)
+                .shadow_md()
+                .child(
+                  h_flex()
+                    .id("viewer-context-menu-blame")
+                    .h(28)
+                    .px(8)
+                    .gap(8)
+                    .rounded(4)
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(s => s.bg(t.selected || t.hover))
+                    .on_mouse_down("left", (_e, mCx) => mCx.stop_propagation())
+                    .on_click((_e, clickCx) => {
+                      clickCx.stop_propagation();
+                      this.toggleViewerBlame(clickCx);
+                    })
+                    .child(
+                      div()
+                        .flex_1()
+                        .text_size(11.5)
+                        .text_color(t.foreground)
+                        .child(this.viewerBlameEnabled ? "Hide Git Blame" : "Show Git Blame")
+                    )
+                    .when(Boolean(this.viewerBlameEnabled), cEl =>
+                      cEl.child(div().text_size(11).text_color(t.accent).child("✓"))
+                    )
+                )
+            )
         )
       );
   }

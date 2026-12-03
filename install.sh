@@ -207,6 +207,11 @@ for mod in "${MODS[@]}"; do
       fi
     done
   fi
+  if [ "$mod" = "files-search" ] || [ "$mod" = "changes-review" ] || [ "$mod" = "pr-review" ]; then
+    if [ -f "$pkg_root/shared/git-blame-logic.js" ]; then
+      cp "$pkg_root/shared/git-blame-logic.js" "$target_mods/$mod/git-blame-logic.js"
+    fi
+  fi
   if [ "$mod" = "files-search" ] || [ "$mod" = "changes-review" ] || [ "$mod" = "git-history" ]; then
     if [ -f "$pkg_root/shared/session-repos-logic.js" ]; then
       cp "$pkg_root/shared/session-repos-logic.js" "$target_mods/$mod/session-repos-logic.js"

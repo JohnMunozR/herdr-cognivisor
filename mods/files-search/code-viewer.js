@@ -2,6 +2,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { syntaxTokenStyle } from "./code-syntax.js";
+import { BLAME_GUTTER_WIDTH, formatBlameGutterEntry } from "./git-blame-logic.js";
 import { renderDropdownPopover } from "./dropdown.js";
 import { computeDropdownMetrics, computeAnchoredPopoverPosition } from "./dropdown-logic.js";
 import {
@@ -364,6 +365,9 @@ export function renderCodeViewerBody({
   hoveredTokenKey = null,
   ctrlHeld = false,
   copiedLineNum = null,
+  blameEnabled = false,
+  blameMap = null,
+  blameLoading = false,
   onTokenHover = null,
   onTokenClick = null,
   onCopyLine = null,
@@ -416,6 +420,45 @@ export function renderCodeViewerBody({
             )
             .child(row.isFirstWrap ? (isCopiedLine ? "✓" : String(row.lineNum)) : "")
         )
+        .when(Boolean(blameEnabled), el => {
+          const entry = row.isFirstWrap && blameMap ? blameMap.get(row.lineNum) : null;
+          const formatted = entry ? formatBlameGutterEntry(entry) : null;
+          return el.child(
+            h_flex()
+              .id(`${idPrefix}-blame-${row.rowIndex}`)
+              .w(BLAME_GUTTER_WIDTH)
+              .flex_none()
+              .h_full()
+              .px(6)
+              .mr(8)
+              .gap(4)
+              .items_center()
+              .border_r(1)
+              .border_color(t.border)
+              .font_family(monoFont)
+              .text_size(10.5)
+              .when(row.isFirstWrap && Boolean(formatted), bEl =>
+                bEl
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .truncate()
+                      .text_color(formatted.uncommitted ? (t.yellow || t.accent) : t.muted)
+                      .child(formatted.author)
+                  )
+                  .child(
+                    div()
+                      .flex_none()
+                      .text_color(t.dim)
+                      .child(formatted.date)
+                  )
+              )
+              .when(row.isFirstWrap && !formatted && Boolean(blameLoading), bEl =>
+                bEl.child(div().text_color(t.dim).child("…"))
+              )
+          );
+        })
         .child(
           renderInteractiveTokenSegments({
             t,

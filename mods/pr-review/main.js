@@ -58,6 +58,15 @@ import {
 } from "./markdown-view.js";
 import { renderDropdownTrigger, renderDropdownPopover } from "./dropdown.js";
 import { createModLogger, renderErrorFallbackCard } from "./diagnostics.js";
+import {
+  BLAME_GUTTER_WIDTH,
+  BLAME_EXEC_TIMEOUT_MS,
+  buildGitBlameArgs,
+  parseGitBlamePorcelain,
+  formatBlameGutterEntry,
+  computeContextMenuPosition,
+  createBlameCache,
+} from "./git-blame-logic.js";
 
 const ACTIVE_DIFF_KEY = "pr-review.activeDiff";
 const SELECTION_KEY = "pr-review.selection";
@@ -281,6 +290,15 @@ export default class PrReview extends View {
     this.viewerMarkdownNotice = "";
     this.viewerMarkdownLoadGen = 0;
     this.markdownRenderCache = createMarkdownRenderCache(16);
+
+    // Git blame & right-click context menu state
+    this.viewerBlameEnabled = false;
+    this.viewerBlameLoading = false;
+    this.viewerBlameMap = null;
+    this.viewerBlameKey = "";
+    this.viewerBlameGen = 0;
+    this.viewerBlameCache = createBlameCache(16);
+    this.viewerContextMenu = null;
 
     // Inline comment composer state
     this.activeComment = null; // { file, line, side, snippet, existingKey }
@@ -1072,8 +1090,76 @@ export default class PrReview extends View {
 
   // --- Wrapping & Virtualization Helpers ---
 
+  toggleViewerBlame(diff, cx) {
+    this.viewerContextMenu = null;
+    this.viewerBlameEnabled = !this.viewerBlameEnabled;
+    if (!this.viewerBlameEnabled) {
+      this.viewerBlameLoading = false;
+      cx.notify();
+      return;
+    }
+    this.loadViewerBlame(diff, cx);
+  }
+
+  loadViewerBlame(diff, cx) {
+    const file = diff?.openFile;
+    const repoRoot = diff?.repoRoot || "";
+    const isDeleted = file?.status === "D";
+    const filePath = isDeleted ? (file?.oldPath || file?.path || "") : (file?.path || "");
+    const rev = isDeleted ? (diff?.mergeBase || "") : (diff?.prRef || diff?.prHash || "");
+    if (!repoRoot || !filePath || !rev) {
+      this.viewerBlameLoading = false;
+      this.viewerBlameMap = null;
+      cx.notify();
+      return;
+    }
+    const cacheKey = `${repoRoot}|${rev}|${diff?.prHash || ""}|${filePath}`;
+    const cached = this.viewerBlameCache.get(cacheKey);
+    if (cached) {
+      this.viewerBlameKey = cacheKey;
+      this.viewerBlameMap = cached;
+      this.viewerBlameLoading = false;
+      cx.notify();
+      return;
+    }
+
+    this.viewerBlameKey = cacheKey;
+    this.viewerBlameLoading = true;
+    const gen = ++this.viewerBlameGen;
+    const on = diff?.on ?? null;
+    cx.notify();
+
+    cx.spawn(async (asyncCx) => {
+      try {
+        const opts = { cwd: repoRoot, timeout: BLAME_EXEC_TIMEOUT_MS };
+        if (on) opts.on = on;
+        const res = await exec("git", buildGitBlameArgs({ rev, filePath }), opts);
+        if (this._closed || gen !== this.viewerBlameGen) return;
+        this.viewerBlameLoading = false;
+        if (res && res.code === 0 && typeof res.stdout === "string") {
+          const parsed = parseGitBlamePorcelain(res.stdout);
+          this.viewerBlameCache.set(cacheKey, parsed);
+          this.viewerBlameMap = parsed;
+        } else {
+          this.viewerBlameMap = null;
+          this.viewerBlameEnabled = false;
+          const errMsg = (res?.stderr || "Git Blame unavailable for this file").trim().slice(0, 140);
+          notify({ title: "Git Blame unavailable", body: errMsg, level: "warning" });
+        }
+      } catch (err) {
+        if (this._closed || gen !== this.viewerBlameGen) return;
+        this.viewerBlameLoading = false;
+        this.viewerBlameMap = null;
+        this.viewerBlameEnabled = false;
+        notify({ title: "Git Blame failed", body: String(err?.message || err), level: "error" });
+      }
+      asyncCx.notify();
+    });
+  }
+
   getViewerWrapCols() {
-    const contentW = Math.max(240, (this.viewerWidth || 900) - 116);
+    const blameW = this.viewerBlameEnabled ? BLAME_GUTTER_WIDTH + 8 : 0;
+    const contentW = Math.max(240, (this.viewerWidth || 900) - 116 - blameW);
     const fontSize = Number(settings()?.font_size) || 12;
     return computeWrapColumns(contentW, Math.max(6.8, fontSize * 0.6));
   }
@@ -1766,6 +1852,18 @@ export default class PrReview extends View {
     }
 
     const file = diff.openFile;
+    const isDeletedFile = file.status === "D";
+    if (this.viewerBlameEnabled && !this.viewerBlameLoading && !this._closed) {
+      const bp = isDeletedFile ? (file.oldPath || file.path || "") : (file.path || "");
+      const br = isDeletedFile ? (diff.mergeBase || "") : (diff.prRef || diff.prHash || "");
+      const desiredBlameKey = `${diff.repoRoot || ""}|${br}|${diff.prHash || ""}|${bp}`;
+      if (diff.repoRoot && bp && br && desiredBlameKey !== this.viewerBlameKey) {
+        this.viewerBlameKey = desiredBlameKey;
+        cx.timer.after(0, (timerCx) => {
+          if (!this._closed && this.viewerBlameEnabled) this.loadViewerBlame(diff, timerCx);
+        });
+      }
+    }
     const files = diff.files || [];
     const fileIdx = files.findIndex((f) => f.path === file.path);
     const pairKey = buildPrPairKey(diff.repoRoot, diff.baseRef, diff.prRef);
@@ -2112,6 +2210,44 @@ export default class PrReview extends View {
                     .text_color(gutterColor)
                     .child(isAdd ? "+" : isDel ? "-" : " ")
                 )
+                .when(Boolean(this.viewerBlameEnabled), (bWrap) => {
+                  const canShowBlame = Boolean(lineNum) && (!isDel || isDeletedFile);
+                  const entry = canShowBlame && this.viewerBlameMap ? this.viewerBlameMap.get(lineNum) : null;
+                  const formatted = entry ? formatBlameGutterEntry(entry) : null;
+                  return bWrap.child(
+                    h_flex()
+                      .w(BLAME_GUTTER_WIDTH)
+                      .flex_none()
+                      .px(6)
+                      .mr(6)
+                      .gap(4)
+                      .items_center()
+                      .border_r(1)
+                      .border_color(t.border)
+                      .font_family(monoFont)
+                      .text_size(10)
+                      .when(Boolean(formatted), (bEl) =>
+                        bEl
+                          .child(
+                            div()
+                              .flex_1()
+                              .min_w(0)
+                              .truncate()
+                              .text_color(formatted.uncommitted ? (t.yellow || t.accent) : t.muted)
+                              .child(formatted.author)
+                          )
+                          .child(
+                            div()
+                              .flex_none()
+                              .text_color(t.dim)
+                              .child(formatted.date)
+                          )
+                      )
+                      .when(!formatted && canShowBlame && Boolean(this.viewerBlameLoading), (bEl) =>
+                        bEl.child(div().text_color(t.dim).child("…"))
+                      )
+                  );
+                })
                 .child(codeCol)
             )
             .when(Boolean(existingNote), (nEl) =>
@@ -2164,6 +2300,20 @@ export default class PrReview extends View {
         .min_h(0)
         .w_full()
         .overflow_hidden()
+        .on_mouse_down("right", (e, rightCx) => {
+          rightCx.stop_propagation();
+          const pt = e?.local_position || { x: 24, y: 48 };
+          const pos = computeContextMenuPosition({
+            x: pt.x,
+            y: pt.y + 38,
+            containerWidth: Number(this.viewerWidth) || 900,
+            containerHeight: (Number(this.viewerViewportH) || 540) + 38,
+            menuWidth: 196,
+            menuHeight: 40,
+          });
+          this.viewerContextMenu = pos;
+          rightCx.notify();
+        })
         .on_size_change((size, resizeCx) => {
           let changed = false;
           if (size?.width && Math.abs(size.width - this.viewerWidth) > 8) {
@@ -2290,10 +2440,71 @@ export default class PrReview extends View {
 
     return v_flex()
       .id("pr-review-tab-viewer")
+      .relative()
       .size_full()
       .bg(t.background)
       .child(topBar)
       .child(contentNode)
-      .when(Boolean(composerNode), (el) => el.child(composerNode));
+      .when(Boolean(composerNode), (el) => el.child(composerNode))
+      .when(Boolean(this.viewerContextMenu), (el) =>
+        el.child(
+          div()
+            .id("pr-context-menu-backdrop")
+            .absolute()
+            .top(0)
+            .left(0)
+            .size_full()
+            .on_mouse_down("left", (_e, bgCx) => {
+              bgCx.stop_propagation();
+              this.viewerContextMenu = null;
+              bgCx.notify();
+            })
+            .on_mouse_down("right", (_e, bgCx) => {
+              bgCx.stop_propagation();
+              this.viewerContextMenu = null;
+              bgCx.notify();
+            })
+            .child(
+              v_flex()
+                .id("pr-context-menu")
+                .absolute()
+                .top(this.viewerContextMenu.top)
+                .left(this.viewerContextMenu.left)
+                .w(196)
+                .p(4)
+                .rounded(6)
+                .border_1()
+                .border_color(t.border)
+                .bg(t.raised || t.chrome || t.background)
+                .shadow_md()
+                .child(
+                  h_flex()
+                    .id("pr-context-menu-blame")
+                    .h(28)
+                    .px(8)
+                    .gap(8)
+                    .rounded(4)
+                    .items_center()
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.selected || t.hover))
+                    .on_mouse_down("left", (_e, mCx) => mCx.stop_propagation())
+                    .on_click((_e, clickCx) => {
+                      clickCx.stop_propagation();
+                      this.toggleViewerBlame(diff, clickCx);
+                    })
+                    .child(
+                      div()
+                        .flex_1()
+                        .text_size(11.5)
+                        .text_color(t.foreground)
+                        .child(this.viewerBlameEnabled ? "Hide Git Blame" : "Show Git Blame")
+                    )
+                    .when(Boolean(this.viewerBlameEnabled), (cEl) =>
+                      cEl.child(div().text_size(11).text_color(t.accent).child("✓"))
+                    )
+                )
+            )
+        )
+      );
   }
 }
