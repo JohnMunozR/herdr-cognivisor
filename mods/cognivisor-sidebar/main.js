@@ -2051,19 +2051,23 @@ export default class CognivisorSidebar extends View {
 
   render(cx) {
     const t = theme();
+    const layoutCfg = shared("cognivisor.layoutSettings");
+    const uiFont = typeof layoutCfg?.uiFont === "string" ? layoutCfg.uiFont.trim() : "";
+    const applyUiFont = (el) => (uiFont ? el.font_family(uiFont) : el);
+
     if (this.role === "sortMenu" || props()?.sortMenu) {
-      return this.renderSortMenu(t);
+      return applyUiFont(this.renderSortMenu(t));
     }
     const collapsed = isNarrowSidebar(layout());
     if (this.role === "spaces") {
-      return this.renderSpaces(t, collapsed, cx);
+      return applyUiFont(this.renderSpaces(t, collapsed, cx));
     }
     if (this.role === "agents") {
-      return this.renderAgents(t, collapsed, cx);
+      return applyUiFont(this.renderAgents(t, collapsed, cx));
     }
     if (this.role === "footer") {
-      return this.renderFooter(t, collapsed);
+      return applyUiFont(this.renderFooter(t, collapsed));
     }
-    return this.renderHeader(t, collapsed);
+    return applyUiFont(this.renderHeader(t, collapsed));
   }
 }

@@ -18,7 +18,66 @@ export const MODAL_ROLES = new Set([
   "space-menu",
   "new-menu",
   "picker",
+  "layout-settings",
 ]);
+
+export const LAYOUT_SETTINGS_KEY = "cognivisor.layoutSettings";
+export const CHAT_FONT_SIZES = [12, 13, 14, 15, 16];
+export const DEFAULT_LAYOUT_SETTINGS = {
+  chatFont: "",
+  chatFontSize: 13,
+  uiFont: "",
+  autoSwitchChat: true,
+};
+
+export function normalizeLayoutSettings(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const chatFont = typeof src.chatFont === "string" ? src.chatFont.trim() : "";
+  const uiFont = typeof src.uiFont === "string" ? src.uiFont.trim() : "";
+  const rawSize = Number(src.chatFontSize);
+  const chatFontSize =
+    Number.isFinite(rawSize) && rawSize >= 11 && rawSize <= 18
+      ? Math.round(rawSize)
+      : DEFAULT_LAYOUT_SETTINGS.chatFontSize;
+  const autoSwitchChat =
+    typeof src.autoSwitchChat === "boolean"
+      ? src.autoSwitchChat
+      : DEFAULT_LAYOUT_SETTINGS.autoSwitchChat;
+  return { chatFont, chatFontSize, uiFont, autoSwitchChat };
+}
+
+/**
+ * Parse installed system font families from fc-list (`Family1,Family2\n...`) or PowerShell/dir output.
+ * Deduplicates and sorts alphabetically (case-insensitive).
+ */
+export function parseInstalledFontFamilies(rawOutput) {
+  const seen = new Map();
+  for (const line of String(rawOutput || "").split(/\r?\n/)) {
+    for (const part of line.split(",")) {
+      const name = part.trim();
+      if (!name || name.startsWith(".")) continue;
+      const key = name.toLowerCase();
+      if (!seen.has(key)) seen.set(key, name);
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: "base" }),
+  );
+}
+
+export function filterFontFamilies(families, query) {
+  const list = Array.isArray(families) ? families : [];
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((name) => String(name).toLowerCase().includes(q));
+}
+
+export function formatChatFontPillLabel(fontName, maxLen = 22) {
+  const name = String(fontName || "").trim();
+  if (!name) return "Default";
+  if (name.length <= maxLen) return name;
+  return `${name.slice(0, Math.max(4, maxLen - 1)).trimEnd()}…`;
+}
 
 export const SPACE_COLOR_TOKENS = [
   "ansi6",

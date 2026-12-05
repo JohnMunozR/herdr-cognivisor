@@ -18,7 +18,7 @@ Mods run as QuickJS JavaScript modules utilizing `gpui-kit` and `gpui-base` decl
 ## Boundary
 
 - **Owns:**
-  - Active mod packages under `mods/*` (`files-search`, `changes-review`, `pr-review`, `git-history`, `cognivisor-tabs`, `cognivisor-status`, `cognivisor-sidebar`, `cognivisor-modals`; legacy `mods/cognivisor-flow` excluded from `layouts/cognivisor.json` and cleaned up on install).
+  - Active mod packages under `mods/*` (`files-search`, `changes-review`, `pr-review`, `git-history`, `agent-chat`, `cognivisor-tabs`, `cognivisor-status`, `cognivisor-sidebar`, `cognivisor-modals`; legacy `mods/cognivisor-flow` excluded from `layouts/cognivisor.json` and cleaned up on install).
   - Manifest definitions (`mod.json`) and mod registration schemas.
   - Mod view components (`main.js`, `code-viewer.js`), intra-mod pure logic modules (`indexer.js`, `symbol-index.js`, `search-logic.js`, `tree-logic.js`, `session-baseline.js`, `review-logic.js`, `pr-logic.js`, `graph-logic.js`, `diff-logic.js`, `repo-logic.js`, `tab-logic.js`, `sidebar-logic.js`, `modals-logic.js`), and synced `[[module-shared]]` runtime copies (`code-wrap.js`, `code-syntax.js`, `code-nav-logic.js`, `code-nav-js.js`, `code-nav-python.js`, `code-nav-java.js`, `markdown-syntax.js`, `markdown-view-logic.js`, `markdown-view.js`, `dropdown-logic.js`, `dropdown.js`, `diagnostics-logic.js`, `diagnostics.js`).
   - Shared state event namespaces (`cognivisor.*`, `files-search.*`, `changes-review.*`, `pr-review.*`, `git-history.*`) and cross-mod protocol contracts.
@@ -28,6 +28,7 @@ Mods run as QuickJS JavaScript modules utilizing `gpui-kit` and `gpui-base` decl
     - `mods/changes-review`: Per-service Git branch/diff inspector, file-level `Approve` / `Approved ✓` review tracking (`reviewedFiles`) with automatic check invalidation and organic service pill status (`pending | has_notes | approved`), and `leadTerminal`-prioritized agent dispatch.
     - `mods/pr-review`: Single-repo zero-checkout PR branch-vs-base diff reviewer (`#pr`) and single reusable `#main` PR Review tab with branch selectors, `git fetch`, `Approve` / `Approved ✓` checklist, and inline review notes (copy Markdown / send to agent).
     - `mods/git-history`: Flush docked all-repo topological commit graph (`#git`) and single reusable `#main` Before/After commit diff comparison tab.
+    - `mods/agent-chat`: Native GPUI Agent Chat View (`#main-chat` inside `#main-stack`) auto-switching single-pane AI agent tabs (Claude Code & Antigravity CLI JSONL transcripts, tool chips with Files/Review links, blocked Approval/Question cards, `/` slash commands, and composer).
     - `mods/cognivisor-tabs`: Full-width `36px` Warp top tab bar with sidebar toggle, quick picker, flush hairline-separated tabs, right-click tab/pane context menu (`Split right`, `Split down`, `Zoom pane`, `Close pane`, `Close tab`), organic Jira/prompt auto-naming, inline rename, `Files`/`Review`/`PR`/`Git` toggles, and `cognivisor.spacePanels` persistence.
     - `mods/cognivisor-status`: Full-width `26px` `#status` micro-chip telemetry bar displaying host machine, service/dirty counts, quick `Files` toggle, active folder/branch, agent activity, diagnostics export, and palette trigger.
     - `mods/cognivisor-sidebar`: Warp Drive-style left sidebar replacing built-in `workspace-chrome`, `spaces`, and `agents` across `role: "header" | "spaces" | "agents" | "footer"` plus `sortMenu` popup.
@@ -40,7 +41,7 @@ Mods run as QuickJS JavaScript modules utilizing `gpui-kit` and `gpui-base` decl
     - `changes-review.activeDiff`
     - `pr-review.activeDiff`, `pr-review.selection`, `pr-review.reviewed`, `pr-review.notes`
     - `git-history.activeDiff`, `git-history.selectedRepo`
-    - `cognivisor.services`, `cognivisor.activeService`, `cognivisor.flows`, `cognivisor.spacePanels`, `cognivisor.spaceAgentTabs`, `cognivisor.openFileTabs`, `cognivisor.reviewNotes`
+    - `cognivisor.services`, `cognivisor.activeService`, `cognivisor.flows`, `cognivisor.spacePanels`, `cognivisor.spaceAgentTabs`, `cognivisor.openFileTabs`, `cognivisor.reviewNotes`, `cognivisor.chatView`
 - **Allowed deps:**
   - `gpui-kit` primitives: `View`, `div`, `svg`, `image`, `list`, `PathBuilder`.
   - `gpui-base` widgets: `v_flex`, `h_flex`, `v_resizable`, `resizable_panel`, `v_virtual_list`, `VirtualListScrollHandle`, `Input`, `InputState`, `Textarea`, `TextareaState`, `Scrollbar`, `ScrollHandle`.

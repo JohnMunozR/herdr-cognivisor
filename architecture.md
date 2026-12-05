@@ -68,6 +68,7 @@ herdr-cognivisor/
     ├── files-search/      <- [[submodule-mod-files-search]]: Search Everywhere, interactive File Viewer (`indexer.js`, `symbol-index.js`, `code-viewer.js`, `search-logic.js`, `tree-logic.js`, `session-baseline.js`, synced `shared/` modules)
     ├── changes-review/    <- [[submodule-mod-changes-review]]: Unified origin-branch session diff review & approval (`review-logic.js`, `code-wrap.js`, `code-syntax.js`, `markdown-syntax.js`, `markdown-view-logic.js`, `markdown-view.js`)
     ├── git-history/       <- [[submodule-mod-git-history]]: Topological commit graph & Before/After diff viewer (`graph-logic.js`, `diff-logic.js`, `repo-logic.js`, `code-wrap.js`, `markdown-syntax.js`, `dropdown-logic.js`, `dropdown.js`)
+    ├── agent-chat/        <- [[submodule-mod-agent-chat]]: Auto-switching native GPUI Agent Chat View for Claude Code & Antigravity CLI (`chat-logic.js`, `session-locator.js`, `transcript-parser.js`, `card-parser.js`, synced `shared/` modules)
     ├── cognivisor-tabs/    <- [[submodule-mod-cognivisor-tabs]]: Full-width Warp tab bar, sidebar toggle, right-click tab/pane context menu, auto-naming, `cognivisor.spacePanels` (`tab-logic.js`)
     ├── cognivisor-status/  <- [[submodule-mod-cognivisor-status]]: Full-width `26px` micro-chip telemetry status bar
     ├── cognivisor-sidebar/ <- [[submodule-mod-cognivisor-sidebar]]: Warp Drive-style left sidebar replacing `workspace-chrome`, `spaces`, and `agents` (`sidebar-logic.js`)
@@ -117,6 +118,8 @@ Communication between mods occurs exclusively over Herdr's persisted reactive bu
 | `cognivisor.diagnostics` | All active mods | `cognivisor-status` | `{ errorCount: number, lastErrorAt?: number, lastErrorMod?: string, lastErrorEvent?: string, lastErrorSummary?: string, lastExportPath?: string, lastExportAt?: number, ts: number }` | Tracks unread diagnostic errors across mods and last exported JSON report path for one-click status-bar export. |
 | `cognivisor.sidebar` | `cognivisor-sidebar` | `cognivisor-sidebar` | `{ foldedMachines?: Record<string, boolean>, reconnectingMachines?: Record<string, number>, width?: number }` | Persisted sidebar fold/width state replacing `localStorage` in built-in `spaces` / `workspace-chrome`. |
 | `cognivisor.agentsState` | `cognivisor-sidebar` | `cognivisor-sidebar` | `{ sort?: "priority" \| "grouped", changed?: Record<string, number> }` | Persisted agent sort preference and state-transition timestamps replacing `localStorage` in built-in `agents`. |
+| `cognivisor.chatView` | `cognivisor-tabs`, `agent-chat` | `cognivisor-tabs`, `agent-chat` | `Record<tabId, { mode: "auto" \| "chat" \| "terminal", updatedAt: number }>` | Per-tab `#main-stack` view override (`main-chat` vs `main-terminal`) without `localStorage`. |
+| `cognivisor.layoutSettings` | `cognivisor-modals` | `agent-chat`, `cognivisor-tabs`, `cognivisor-modals` | `{ chatFont: string, chatFontSize: number, autoSwitchChat: boolean }` | User-selected system font family, font size, and auto-switch preference for Cognivisor Layout Settings. |
 
 All bus keys outside mod-private namespaces MUST carry the `cognivisor.*` prefix.
 

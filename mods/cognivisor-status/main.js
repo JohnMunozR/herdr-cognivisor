@@ -232,6 +232,9 @@ export default class CognivisorStatus extends View {
       .child("Palette")
       .when(Boolean(paletteKey), (el) => el.child(div().text_color(t.dim).child(paletteKey)));
 
+    const layoutCfg = shared("cognivisor.layoutSettings");
+    const uiFont = typeof layoutCfg?.uiFont === "string" ? layoutCfg.uiFont.trim() : "";
+
     return h_flex()
       .id("cognivisor-status")
       .size_full()
@@ -245,6 +248,7 @@ export default class CognivisorStatus extends View {
       .border_t(1)
       .border_color(t.border)
       .text_size(11)
+      .when(Boolean(uiFont), (el) => el.font_family(uiFont))
       .text_color(t.muted)
       .child(machineChip)
       .when(services.length > 0, (el) => el.child(servicesChip))

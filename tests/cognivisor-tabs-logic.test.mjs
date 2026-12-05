@@ -17,6 +17,8 @@ import {
   buildTabContextMenuItems,
   computeTabContextMenuHeight,
   shouldConfirmTabClose,
+  resolveMainStackTarget,
+  toggleTabChatMode,
 } from "../mods/cognivisor-tabs/tab-logic.js";
 
 describe("cognivisor-tabs tab-logic", () => {
@@ -218,5 +220,33 @@ describe("cognivisor-tabs tab-logic", () => {
     assert.equal(shouldConfirmTabClose(2), false);
     assert.equal(shouldConfirmTabClose(null), false);
     assert.equal(shouldConfirmTabClose(undefined), false);
+  });
+
+  test("resolveMainStackTarget auto-switches single-pane agent tabs and protects viewer/split tabs", () => {
+    const auto = resolveMainStackTarget({
+      activeTab: { id: "tb1", panes: 1 },
+      panes: [{ tab: "tb1", terminal: "t1" }],
+      agents: [{ address: "t1", tab: "tb1", app: "claude-code", focused: true }],
+    });
+    assert.equal(auto.target, "main-chat");
+    assert.equal(auto.eligible, true);
+
+    const viewer = resolveMainStackTarget({
+      activeTab: { id: "tb2", panes: 1 },
+      panes: [{ tab: "tb2", mod: "pr-review" }],
+      agents: [{ address: "t1", tab: "tb2", app: "claude-code" }],
+    });
+    assert.equal(viewer.target, "main-terminal");
+    assert.equal(viewer.eligible, false);
+
+    const toggled = toggleTabChatMode({}, "tb1", "main-chat", 500);
+    const manualTerm = resolveMainStackTarget({
+      activeTab: { id: "tb1", panes: 1 },
+      panes: [{ tab: "tb1", terminal: "t1" }],
+      agents: [{ address: "t1", tab: "tb1", app: "claude-code" }],
+      chatViewOverrides: toggled,
+    });
+    assert.equal(manualTerm.target, "main-terminal");
+    assert.equal(manualTerm.eligible, true);
   });
 });

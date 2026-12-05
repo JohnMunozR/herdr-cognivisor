@@ -14,6 +14,7 @@ const SHARED_TARGETS = [
       "mods/changes-review/code-wrap.js",
       "mods/pr-review/code-wrap.js",
       "mods/git-history/code-wrap.js",
+      "mods/agent-chat/code-wrap.js",
     ],
   },
   {
@@ -23,6 +24,7 @@ const SHARED_TARGETS = [
       "mods/changes-review/code-syntax.js",
       "mods/pr-review/code-syntax.js",
       "mods/git-history/code-syntax.js",
+      "mods/agent-chat/code-syntax.js",
     ],
   },
   {
@@ -32,6 +34,7 @@ const SHARED_TARGETS = [
       "mods/changes-review/markdown-syntax.js",
       "mods/pr-review/markdown-syntax.js",
       "mods/git-history/markdown-syntax.js",
+      "mods/agent-chat/markdown-syntax.js",
     ],
   },
   {
@@ -41,6 +44,7 @@ const SHARED_TARGETS = [
       "mods/changes-review/markdown-view-logic.js",
       "mods/pr-review/markdown-view-logic.js",
       "mods/git-history/markdown-view-logic.js",
+      "mods/agent-chat/markdown-view-logic.js",
     ],
   },
   {
@@ -50,6 +54,7 @@ const SHARED_TARGETS = [
       "mods/changes-review/markdown-view.js",
       "mods/pr-review/markdown-view.js",
       "mods/git-history/markdown-view.js",
+      "mods/agent-chat/markdown-view.js",
     ],
   },
   {
@@ -74,6 +79,7 @@ const SHARED_TARGETS = [
       "mods/files-search/dropdown-logic.js",
       "mods/pr-review/dropdown-logic.js",
       "mods/git-history/dropdown-logic.js",
+      "mods/agent-chat/dropdown-logic.js",
     ],
   },
   {
@@ -82,6 +88,7 @@ const SHARED_TARGETS = [
       "mods/files-search/dropdown.js",
       "mods/pr-review/dropdown.js",
       "mods/git-history/dropdown.js",
+      "mods/agent-chat/dropdown.js",
     ],
   },
   {
@@ -119,6 +126,7 @@ const SHARED_TARGETS = [
       "mods/cognivisor-status/diagnostics-logic.js",
       "mods/cognivisor-sidebar/diagnostics-logic.js",
       "mods/cognivisor-modals/diagnostics-logic.js",
+      "mods/agent-chat/diagnostics-logic.js",
     ],
   },
   {
@@ -132,6 +140,7 @@ const SHARED_TARGETS = [
       "mods/cognivisor-status/diagnostics.js",
       "mods/cognivisor-sidebar/diagnostics.js",
       "mods/cognivisor-modals/diagnostics.js",
+      "mods/agent-chat/diagnostics.js",
     ],
   },
 ];

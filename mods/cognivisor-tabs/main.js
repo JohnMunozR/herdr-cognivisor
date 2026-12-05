@@ -1,9 +1,10 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import {
-  spaces, panes, terminals, exec, hc, run, openOverlay, closeOverlay, props, keys,
-  theme, window, shared, setShared, layout, settings,
+  spaces, panes, terminals, agents, exec, hc, run, openOverlay, closeOverlay, props, keys,
+  theme, window, shared, setShared, layout, layoutOptions, settings, appHome,
 } from "herdr";
+import * as fs from "fs/promises";
 import {
   findNode,
   asPlainObject,
@@ -19,6 +20,8 @@ import {
   buildTabContextMenuItems,
   computeTabContextMenuHeight,
   shouldConfirmTabClose,
+  resolveMainStackTarget,
+  toggleTabChatMode,
 } from "./tab-logic.js";
 import { createModLogger, renderErrorFallbackCard } from "./diagnostics.js";
 
@@ -94,6 +97,15 @@ export default class CognivisorTabs extends View {
     this.focusRenameTask = null;
     this.pendingPanelSyncTask = null;
     this.pendingTabScanTask = null;
+    this.pendingMainStackTask = null;
+    this.lastMainStackTarget = null;
+    this.pendingFontPickerTask = null;
+    try {
+      const initLo = typeof layoutOptions === "function" ? layoutOptions() : null;
+      this.lastLayoutChatFont = typeof initLo?.chat_font === "string" ? initLo.chat_font : null;
+    } catch {
+      this.lastLayoutChatFont = null;
+    }
 
     this.renameInput = InputState.new({ placeholder: "Tab name" });
     this.renameInput.on("submit", (_e, cx) => this.commitRename(cx));
@@ -112,9 +124,13 @@ export default class CognivisorTabs extends View {
     try { this.focusRenameTask?.cancel(); } catch {}
     try { this.pendingPanelSyncTask?.cancel(); } catch {}
     try { this.pendingTabScanTask?.cancel(); } catch {}
+    try { this.pendingMainStackTask?.cancel(); } catch {}
+    try { this.pendingFontPickerTask?.cancel(); } catch {}
     this.focusRenameTask = null;
     this.pendingPanelSyncTask = null;
     this.pendingTabScanTask = null;
+    this.pendingMainStackTask = null;
+    this.pendingFontPickerTask = null;
     try { this.renameInput?.release(); } catch {}
     try { this.scroll?.release(); } catch {}
   }
@@ -624,6 +640,64 @@ export default class CognivisorTabs extends View {
     const enabled = PANEL_DEFS.map((d) => d.id);
     this.syncPanel(space, panel, body, enabled, cx);
 
+    const activeTabObj = active >= 0 ? shown[active] : null;
+    const mainStack = findNode(root, "main-stack");
+    const chatViewOverrides = safeReadSharedObject("cognivisor.chatView");
+    let autoSwitchChat = true;
+    let layoutChatFont = null;
+    try {
+      const lo = typeof layoutOptions === "function" ? layoutOptions() : null;
+      if (lo && (lo.auto_switch_chat === false || lo.auto_switch_chat === "off")) autoSwitchChat = false;
+      if (typeof lo?.chat_font === "string") layoutChatFont = lo.chat_font;
+    } catch {}
+    if (layoutChatFont === "pick" && this.lastLayoutChatFont !== "pick" && !this.pendingFontPickerTask) {
+      this.pendingFontPickerTask = cx.timer.after(0, (spawnCx) => {
+        this.pendingFontPickerTask = null;
+        openOverlay({
+          mod: "cognivisor-modals",
+          kind: "dialog",
+          frame: "none",
+          width: 480,
+          height: 440,
+          props: { role: "layout-settings" },
+        });
+        // Reset chat_font option back to "active" in settings.json so Pick… is immediately clickable again
+        spawnCx.spawn(async () => {
+          try {
+            const settingsPath = `${appHome()}/settings.json`;
+            const raw = await fs.readFile(settingsPath, "utf8");
+            const data = JSON.parse(raw);
+            if (data?.layouts?.cognivisor?.chat_font === "pick") {
+              data.layouts.cognivisor.chat_font = "active";
+              await fs.writeFile(settingsPath, `${JSON.stringify(data, null, 2)}\n`);
+            }
+          } catch {}
+        });
+      });
+    }
+    if (layoutChatFont !== null) {
+      this.lastLayoutChatFont = layoutChatFont;
+    }
+    const chatStack = resolveMainStackTarget({
+      activeTab: activeTabObj,
+      panes: allPanes,
+      agents: agents() ?? [],
+      terminals: terminals() ?? [],
+      chatViewOverrides,
+      openFileEntry: activeTabObj ? openFileTabs[activeTabObj.id] ?? null : null,
+      autoSwitchChat,
+    });
+    if (mainStack && mainStack.active !== chatStack.target && !this.pendingMainStackTask) {
+      this.lastMainStackTarget = chatStack.target;
+      const desiredChild = chatStack.target;
+      this.pendingMainStackTask = cx.timer.after(0, () => {
+        this.pendingMainStackTask = null;
+        run("layout.select", { stack: "main-stack", child: desiredChild });
+      });
+    } else if (mainStack && mainStack.active === chatStack.target) {
+      this.lastMainStackTarget = chatStack.target;
+    }
+
     let hasNewUnseenTab = false;
     for (const tab of shown) {
       if (tab?.id && !this.knownTabIds.has(tab.id)) {
@@ -939,6 +1013,40 @@ export default class CognivisorTabs extends View {
       .items_center()
       .px(8)
       .gap(4)
+      .when(chatStack.eligible, (el) => {
+        const inChat = (mainStack?.active ?? chatStack.target) === "main-chat";
+        return el.child(
+          h_flex()
+            .id("toggle-agent-chat")
+            .h(22)
+            .px(7)
+            .gap(4)
+            .flex_none()
+            .items_center()
+            .rounded(4)
+            .text_size(11.5)
+            .font_medium()
+            .cursor_pointer()
+            .tooltip(inChat ? "Switch to raw terminal" : "Switch to Agent Chat view")
+            .when(inChat, (b) => b.bg(t.selected || t.hover).text_color(t.foreground))
+            .when(!inChat, (b) => b.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+            .on_mouse_down("left", stop)
+            .on_click(() => {
+              if (!activeTabObj?.id) return;
+              const nextOverrides = toggleTabChatMode(
+                safeReadSharedObject("cognivisor.chatView"),
+                activeTabObj.id,
+                inChat ? "main-chat" : "main-terminal",
+              );
+              const nextChild = inChat ? "main-terminal" : "main-chat";
+              this.lastMainStackTarget = nextChild;
+              setShared("cognivisor.chatView", nextOverrides);
+              run("layout.select", { stack: "main-stack", child: nextChild });
+            })
+            .child(svg(inChat ? "mods/cognivisor-tabs/icons/chat.svg" : "mods/cognivisor-tabs/icons/terminal.svg").size(12.5).flex_none())
+            .child(inChat ? "Chat" : "Term"),
+        );
+      })
       .child(
         iconButton(
           "search-everywhere",

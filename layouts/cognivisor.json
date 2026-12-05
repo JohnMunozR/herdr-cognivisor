@@ -18,6 +18,54 @@
     "width": 1,
     "color": "border"
   },
+  "options": {
+    "chat_font": {
+      "kind": "choice",
+      "label": "Agent chat font",
+      "description": "Independent font for Agent Chat (does not affect terminal). Click Pick… to choose any installed system font.",
+      "default": "active",
+      "choices": [
+        {
+          "value": "active",
+          "label": "Default"
+        },
+        {
+          "value": "pick",
+          "label": "Pick…"
+        }
+      ]
+    },
+    "chat_font_size": {
+      "kind": "choice",
+      "label": "Agent chat size",
+      "description": "Text size inside Agent Chat messages and reply box.",
+      "default": "medium",
+      "choices": [
+        {
+          "value": "small",
+          "label": "Small"
+        },
+        {
+          "value": "medium",
+          "label": "Medium"
+        },
+        {
+          "value": "large",
+          "label": "Large"
+        },
+        {
+          "value": "xl",
+          "label": "XL"
+        }
+      ]
+    },
+    "auto_switch_chat": {
+      "kind": "switch",
+      "label": "Auto-switch to Chat on AI agent",
+      "description": "Automatically show Agent Chat view when a single-pane AI agent is active.",
+      "default": true
+    }
+  },
   "children": [
     {
       "id": "tabs",
@@ -115,19 +163,34 @@
           "gap": 0,
           "children": [
             {
-              "id": "main",
-              "type": "block",
-              "background": "border",
-              "content": {
-                "tab": "active",
-                "pane": {
-                  "gap": 1,
-                  "radius": 0,
+              "id": "main-stack",
+              "type": "stack",
+              "active": "main-terminal",
+              "children": [
+                {
+                  "id": "main-terminal",
+                  "type": "block",
+                  "background": "border",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "gap": 1,
+                      "radius": 0,
+                      "background": "background",
+                      "lone": true,
+                      "veil": 0.25
+                    }
+                  }
+                },
+                {
+                  "id": "main-chat",
+                  "type": "block",
                   "background": "background",
-                  "lone": true,
-                  "veil": 0.25
+                  "content": {
+                    "mod": "agent-chat"
+                  }
                 }
-              }
+              ]
             },
             {
               "id": "panel",

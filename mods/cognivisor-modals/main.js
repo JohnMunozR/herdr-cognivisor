@@ -21,7 +21,9 @@ import {
   shared,
   setShared,
   checking,
+  appHome,
 } from "herdr";
+import * as fs from "fs/promises";
 import {
   mergeProps,
   detectModalRole,
@@ -44,6 +46,12 @@ import {
   flattenPickerRows,
   computePopupHeight,
   stepSelectableIndex,
+  LAYOUT_SETTINGS_KEY,
+  CHAT_FONT_SIZES,
+  normalizeLayoutSettings,
+  parseInstalledFontFamilies,
+  filterFontFamilies,
+  formatChatFontPillLabel,
 } from "./modals-logic.js";
 
 const ICON_DIR = "mods/cognivisor-modals/icons";
@@ -215,6 +223,14 @@ export default class CognivisorModals extends View {
     this.showEarlier = false;
     this.remoteMachines = [];
 
+    // Layout settings state
+    this.fontFilter = "";
+    this.fontSearchInput = null;
+    this.fontScroll = null;
+    this.fontTarget = "chat"; // "chat" | "ui"
+    this.installedFonts = [];
+    this.fontsLoading = false;
+
     const p = this.currentProps();
     const role = detectModalRole(p);
     this.initForRole(role, p, cx);
@@ -343,6 +359,22 @@ export default class CognivisorModals extends View {
           }
           spawnCx.notify();
         });
+      }
+      return;
+    }
+
+    if (role === "layout-settings") {
+      this.fontScroll = ScrollHandle.new();
+      if (!this.fontSearchInput) {
+        this.fontSearchInput = InputState.new({ placeholder: "Search installed fonts…" });
+        this.fontSearchInput.on("change", (_e, changeCx) => {
+          this.fontFilter = this.fontSearchInput?.value?.() ?? "";
+          changeCx.notify();
+        });
+      }
+      if (!this.isCheckMode) {
+        this.fontSearchInput.focus();
+        this.loadInstalledFonts(cx);
       }
       return;
     }
@@ -1764,6 +1796,320 @@ export default class CognivisorModals extends View {
       );
   }
 
+  loadInstalledFonts(cx) {
+    if (this.fontsLoading || this.installedFonts.length > 0) return;
+    this.fontsLoading = true;
+    cx.spawn(async (spawnCx) => {
+      try {
+        const plat = window()?.platform || "linux";
+        let out = "";
+        if (plat === "windows") {
+          const r = await exec(
+            "powershell",
+            [
+              "-NoProfile",
+              "-Command",
+              "Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }",
+            ],
+            { timeout: 6000 },
+          );
+          out = r?.stdout || "";
+        } else {
+          const r = await exec("fc-list", [":", "family"], { timeout: 6000 }).catch(() => null);
+          if (r && r.code === 0 && r.stdout) {
+            out = r.stdout;
+          } else if (plat === "macos") {
+            const fb = await exec(
+              "sh",
+              [
+                "-c",
+                'ls /System/Library/Fonts /Library/Fonts "$HOME/Library/Fonts" 2>/dev/null | sed -E "s/\\.(ttf|otf|ttc|dfont)$//i"',
+              ],
+              { timeout: 6000 },
+            ).catch(() => null);
+            out = fb?.stdout || "";
+          }
+        }
+        this.installedFonts = parseInstalledFontFamilies(out);
+      } catch {
+        this.installedFonts = [];
+      } finally {
+        this.fontsLoading = false;
+        spawnCx.notify();
+      }
+    });
+  }
+
+  updateLayoutSetting(patch, cx) {
+    const current = normalizeLayoutSettings(readSharedObject(LAYOUT_SETTINGS_KEY));
+    const next = normalizeLayoutSettings({ ...current, ...patch });
+    setShared(LAYOUT_SETTINGS_KEY, next);
+    if ("chatFont" in patch && cx?.spawn) {
+      const pillLabel = formatChatFontPillLabel(next.chatFont);
+      cx.spawn(async () => {
+        try {
+          const layoutPath = `${appHome()}/layouts/cognivisor.json`;
+          const raw = await fs.readFile(layoutPath, "utf8");
+          const data = JSON.parse(raw);
+          const choices = data?.options?.chat_font?.choices;
+          if (Array.isArray(choices) && choices.length >= 2 && choices[0]?.label !== pillLabel) {
+            choices[0].label = pillLabel;
+            await fs.writeFile(layoutPath, `${JSON.stringify(data, null, 2)}\n`);
+          }
+        } catch {}
+      });
+    }
+    cx?.notify?.();
+  }
+
+  renderLayoutSettings(t, p, cx) {
+    const cfg = normalizeLayoutSettings(readSharedObject(LAYOUT_SETTINGS_KEY));
+    const filtered = filterFontFamilies(this.installedFonts, this.fontFilter);
+    const isChatTarget = this.fontTarget !== "ui";
+    const activeFont = isChatTarget ? (cfg.chatFont || "") : (cfg.uiFont || "");
+    const applyFont = (family, clickCx) =>
+      this.updateLayoutSetting(isChatTarget ? { chatFont: family } : { uiFont: family }, clickCx);
+
+    return v_flex()
+      .size_full()
+      .bg(t.background)
+      .border_1()
+      .border_color(t.border)
+      .rounded(10)
+      .overflow_hidden()
+      .on_key_down((e) => {
+        if (e.key === "escape") {
+          this.dismissOverlay(p);
+        }
+      })
+      .child(
+        h_flex()
+          .h(40)
+          .px(14)
+          .items_center()
+          .justify_between()
+          .bg(t.chrome)
+          .border_b(1)
+          .border_color(t.border)
+          .child(
+            div()
+              .text_size(13)
+              .font_semibold()
+              .text_color(t.foreground)
+              .child("Cognivisor Layout Settings"),
+          )
+          .child(
+            h_flex()
+              .id("layout-settings-close")
+              .size(24)
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .cursor_pointer()
+              .text_color(t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click(() => this.dismissOverlay(p))
+              .child(svg(`${ICON_DIR}/close.svg`).size(12)),
+          ),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .p(14)
+          .gap(12)
+          .child(
+            v_flex()
+              .gap(6)
+              .child(
+                h_flex()
+                  .justify_between()
+                  .items_center()
+                  .gap(8)
+                  .child(
+                    h_flex()
+                      .gap(4)
+                      .child(
+                        h_flex()
+                          .id("font-target-chat")
+                          .h(24)
+                          .px(8)
+                          .items_center()
+                          .rounded(4)
+                          .border_1()
+                          .border_color(isChatTarget ? (t.accent || t.border) : t.border)
+                          .bg(isChatTarget ? (t.selected || t.hover) : t.chrome)
+                          .cursor_pointer()
+                          .hover((s) => s.bg(t.hover))
+                          .on_click((_e, clickCx) => {
+                            this.fontTarget = "chat";
+                            clickCx.notify();
+                          })
+                          .child(
+                            div()
+                              .text_size(11)
+                              .font_semibold()
+                              .text_color(t.foreground)
+                              .child("Agent Chat Font"),
+                          ),
+                      )
+                      .child(
+                        h_flex()
+                          .id("font-target-ui")
+                          .h(24)
+                          .px(8)
+                          .items_center()
+                          .rounded(4)
+                          .border_1()
+                          .border_color(!isChatTarget ? (t.accent || t.border) : t.border)
+                          .bg(!isChatTarget ? (t.selected || t.hover) : t.chrome)
+                          .cursor_pointer()
+                          .hover((s) => s.bg(t.hover))
+                          .on_click((_e, clickCx) => {
+                            this.fontTarget = "ui";
+                            clickCx.notify();
+                          })
+                          .child(
+                            div()
+                              .text_size(11)
+                              .font_semibold()
+                              .text_color(t.foreground)
+                              .child("App UI Font"),
+                          ),
+                      ),
+                  )
+                  .child(
+                    div()
+                      .text_size(11)
+                      .text_color(t.muted)
+                      .truncate()
+                      .child(activeFont || "Herdr / System Default"),
+                  ),
+              )
+              .when(Boolean(this.fontSearchInput), (el) =>
+                el.child(
+                  Input.new(this.fontSearchInput)
+                    .h(28)
+                    .px(8)
+                    .rounded(6)
+                    .bg(t.raised || t.chrome)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(12)
+                    .text_color(t.foreground),
+                ),
+              )
+              .child(
+                v_flex()
+                  .id("layout-font-list")
+                  .w_full()
+                  .h(210)
+                  .rounded(6)
+                  .bg(t.chrome)
+                  .border_1()
+                  .border_color(t.border)
+                  .overflow_y_scrollbar()
+                  .track_scroll(this.fontScroll)
+                  .p(4)
+                  .gap(2)
+                  .child(
+                    h_flex()
+                      .id("font-opt-default")
+                      .h(28)
+                      .px(8)
+                      .items_center()
+                      .justify_between()
+                      .rounded(4)
+                      .cursor_pointer()
+                      .when(!activeFont, (el) => el.bg(t.selected || t.hover))
+                      .hover((s) => s.bg(t.hover))
+                      .on_click((_e, clickCx) => applyFont("", clickCx))
+                      .child(
+                        div()
+                          .text_size(12)
+                          .text_color(t.foreground)
+                          .child("Herdr / System Default"),
+                      )
+                      .when(!activeFont, (el) =>
+                        el.child(div().text_size(11).text_color(t.accent || t.foreground).child("✓")),
+                      ),
+                  )
+                  .when(this.fontsLoading, (el) =>
+                    el.child(
+                      div().px(8).py(8).text_size(11.5).text_color(t.muted).child("Loading installed system fonts…"),
+                    ),
+                  )
+                  .when(!this.fontsLoading && filtered.length === 0, (el) =>
+                    el.child(
+                      div().px(8).py(8).text_size(11.5).text_color(t.dim).child("No matching fonts found"),
+                    ),
+                  )
+                  .children(
+                    filtered.slice(0, 200).map((family) => {
+                      const isSel = activeFont === family;
+                      return h_flex()
+                        .id(`font-opt-${family}`)
+                        .h(28)
+                        .px(8)
+                        .items_center()
+                        .justify_between()
+                        .rounded(4)
+                        .cursor_pointer()
+                        .when(isSel, (el) => el.bg(t.selected || t.hover))
+                        .hover((s) => s.bg(t.hover))
+                        .on_click((_e, clickCx) => applyFont(family, clickCx))
+                        .child(
+                          div()
+                            .font_family(family)
+                            .text_size(12)
+                            .text_color(t.foreground)
+                            .truncate()
+                            .child(family),
+                        )
+                        .when(isSel, (el) =>
+                          el.child(div().text_size(11).text_color(t.accent || t.foreground).child("✓")),
+                        );
+                    }),
+                  ),
+              ),
+          )
+          .child(
+            v_flex()
+              .p(10)
+              .gap(4)
+              .rounded(6)
+              .bg(t.raised || t.chrome)
+              .border_1()
+              .border_color(t.border)
+              .when(Boolean(activeFont), (el) => el.font_family(activeFont))
+              .child(
+                div()
+                  .text_size(10)
+                  .text_color(t.dim)
+                  .child("PREVIEW"),
+              )
+              .child(
+                div()
+                  .text_size(cfg.chatFontSize)
+                  .text_color(t.foreground)
+                  .child("The quick brown fox jumps over 0123456789 — const ok = fn(x) => x !== null;"),
+              ),
+          ),
+      )
+      .child(
+        h_flex()
+          .h(28)
+          .px(12)
+          .items_center()
+          .justify_between()
+          .bg(t.chrome)
+          .border_t(1)
+          .border_color(t.border)
+          .child(div().text_size(10.5).text_color(t.muted).child("Changes apply immediately"))
+          .child(renderFooterHint(t, "Esc", "Close")),
+      );
+  }
+
   // ---------------------------------------------------------------------------
   // Root render dispatch
   // ---------------------------------------------------------------------------
@@ -1797,6 +2143,8 @@ export default class CognivisorModals extends View {
         return this.renderSpaceMenu(t, p);
       case "new-menu":
         return this.renderNewMenu(t, p);
+      case "layout-settings":
+        return this.renderLayoutSettings(t, p, cx);
       case "picker":
       default:
         return this.renderPicker(t, p);

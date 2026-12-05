@@ -4,7 +4,7 @@ type: module-design
 status: active
 title: Herdr Cognivisor Layout Definition (layouts/cognivisor.json)
 parent: architecture
-references: [module-mods, submodule-mod-changes-review, submodule-mod-pr-review, submodule-mod-files-search, submodule-mod-git-history, submodule-mod-cognivisor-tabs, submodule-mod-cognivisor-status, submodule-mod-cognivisor-sidebar, submodule-mod-cognivisor-modals, spec-lifecycle]
+references: [module-mods, submodule-mod-changes-review, submodule-mod-pr-review, submodule-mod-files-search, submodule-mod-git-history, submodule-mod-agent-chat, submodule-mod-cognivisor-tabs, submodule-mod-cognivisor-status, submodule-mod-cognivisor-sidebar, submodule-mod-cognivisor-modals, spec-lifecycle]
 covers: [layout-tree, panel-stack, workspace-blocks, status-bar]
 tags: [layout, herdr, ui-shell, lifecycle, warp]
 ---
@@ -27,13 +27,14 @@ In the `cognivisor` layout, the shell chrome, root modal hooks (`terminal_menu`,
     - `#tabs`: Full-width `36px` top workspace tab strip (`mod: "cognivisor-tabs"`).
     - `#workspace`: Middle horizontal row housing `#sidebar` and `#work-body`.
     - `#sidebar`: Collapsible `244px` left navigation drawer (`mod: "cognivisor-sidebar"`).
-    - `#main`: Edge-to-edge headerless primary terminal pane container with `gap: 1`, `radius: 0`, and unfocused `veil: 0.25`.
+    - `#main-stack`: Mutually exclusive primary workspace stack switching between `#main-terminal` (headerless active terminal/viewer pane container with `gap: 1`, `radius: 0`, `veil: 0.25`) and `#main-chat` (`mod: "agent-chat"`, auto-selected for single-pane AI agent tabs).
     - `#panel`: Collapsible flush right-hand auxiliary drawer.
     - `#panel-body`: Mutually exclusive view stack housing `#files`, `#changes`, `#pr`, and `#git`.
     - `#status`: Full-width `26px` bottom telemetry bar (`mod: "cognivisor-status"`).
   - Command targets:
     - `layout.show --id sidebar` / `layout.hide --id sidebar` / `layout.resize --id sidebar`
     - `layout.show --id panel` / `layout.hide --id panel`
+    - `layout.select --stack main-stack --child main-terminal|main-chat`
     - `layout.select --stack panel-body --child files`
     - `layout.select --stack panel-body --child changes`
     - `layout.select --stack panel-body --child pr`
@@ -63,7 +64,9 @@ root (column, resizable: false, divider: 1px border)
 │   │   │   └── agents (block, weight: 1, min: 90px, mod: "cognivisor-sidebar", props: { role: "agents" })
 │   │   └── sidebar-footer (block, height: 36px, mod: "cognivisor-sidebar", props: { role: "footer" })
 │   └── work-body (row, flex, padding: 0, gap: 0)
-│       ├── main (block, flex, tab: active, background: border, pane gap: 1px, radius: 0, veil: 0.25, headerless)
+│       ├── main-stack (stack, active: "main-terminal" | "main-chat")
+│       │   ├── main-terminal (block, flex, tab: active, background: border, pane gap: 1px, radius: 0, veil: 0.25, headerless)
+│       │   └── main-chat (block, flex, mod: "agent-chat")
 │       └── panel (column, width: 420px, min: 300px, max: 960px, hidden: true)
 │           └── panel-body (stack, active: "files")
 │               ├── files (block, mod: "files-search")

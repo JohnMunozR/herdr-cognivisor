@@ -314,3 +314,60 @@ export function shouldConfirmTabClose(tabsInSpace) {
   }
   return false;
 }
+
+export function resolveMainStackTarget({
+  activeTab,
+  panes = [],
+  agents = [],
+  terminals = [],
+  chatViewOverrides = {},
+  openFileEntry = null,
+  autoSwitchChat = true,
+} = {}) {
+  if (!activeTab || !activeTab.id) {
+    return { target: "main-terminal", eligible: false, agent: null, mode: "auto" };
+  }
+  const tabPanes = (Array.isArray(panes) ? panes : []).filter((p) => p?.tab === activeTab.id);
+  const viewer = classifyViewerTab(tabPanes, openFileEntry);
+  if (viewer.isViewerTab) {
+    return { target: "main-terminal", eligible: false, agent: null, mode: "auto" };
+  }
+  const paneCount = typeof activeTab.panes === "number" ? activeTab.panes : tabPanes.length || 1;
+  if (paneCount > 1) {
+    return { target: "main-terminal", eligible: false, agent: null, mode: "auto" };
+  }
+  const termByAddr = new Map();
+  for (const term of Array.isArray(terminals) ? terminals : []) {
+    if (term?.address) termByAddr.set(term.address, term);
+  }
+  const tabAgents = (Array.isArray(agents) ? agents : []).filter((a) => {
+    if (!a || a.tab !== activeTab.id) return false;
+    const term = a.address ? termByAddr.get(a.address) : null;
+    if (a.labels?.cognivisorRunner === "true" || term?.labels?.cognivisorRunner === "true") return false;
+    return true;
+  });
+  if (tabAgents.length === 0) {
+    return { target: "main-terminal", eligible: false, agent: null, mode: "auto" };
+  }
+  const primaryAgent = tabAgents.find((a) => a.focused) || tabAgents[0];
+  const mode = chatViewOverrides?.[activeTab.id]?.mode ?? "auto";
+  const target =
+    mode === "terminal"
+      ? "main-terminal"
+      : mode === "chat"
+        ? "main-chat"
+        : autoSwitchChat
+          ? "main-chat"
+          : "main-terminal";
+  return { target, eligible: true, agent: primaryAgent, mode };
+}
+
+export function toggleTabChatMode(chatViewOverrides, tabId, currentTarget, now = Date.now()) {
+  const base = asPlainObject(chatViewOverrides);
+  if (!tabId) return { ...base };
+  const nextMode = currentTarget === "main-chat" ? "terminal" : "chat";
+  return {
+    ...base,
+    [tabId]: { mode: nextMode, updatedAt: now },
+  };
+}

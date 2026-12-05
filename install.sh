@@ -14,7 +14,7 @@
 
 set -euo pipefail
 
-MODS=(files-search changes-review pr-review git-history cognivisor-tabs cognivisor-status cognivisor-sidebar cognivisor-modals)
+MODS=(files-search changes-review pr-review git-history agent-chat cognivisor-tabs cognivisor-status cognivisor-sidebar cognivisor-modals)
 LEGACY_MODS=(mesh-tabs mesh-status mesh-flow mesh-test mesh-ship cognivisor-flow cognivisor-test cognivisor-ship cognivisor-pane)
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -85,7 +85,7 @@ try:
             keys = json.load(f)
         changed = False
         if isinstance(keys, dict):
-            pattern = re.compile(r"(files-search|changes-review|git-history|cognivisor-[a-z0-9-]+|mesh-[a-z0-9-]+)")
+            pattern = re.compile(r"(files-search|changes-review|pr-review|git-history|agent-chat|cognivisor-[a-z0-9-]+|mesh-[a-z0-9-]+)")
             for sec in ("global", "window"):
                 section = keys.get(sec)
                 if isinstance(section, dict):
@@ -200,7 +200,7 @@ for mod in "${MODS[@]}"; do
       cp "$pkg_root/shared/$shared_diag" "$target_mods/$mod/$shared_diag"
     fi
   done
-  if [ "$mod" = "files-search" ] || [ "$mod" = "changes-review" ] || [ "$mod" = "pr-review" ] || [ "$mod" = "git-history" ]; then
+  if [ "$mod" = "files-search" ] || [ "$mod" = "changes-review" ] || [ "$mod" = "pr-review" ] || [ "$mod" = "git-history" ] || [ "$mod" = "agent-chat" ]; then
     for shared_file in code-wrap.js code-syntax.js markdown-syntax.js markdown-view-logic.js markdown-view.js; do
       if [ -f "$pkg_root/shared/$shared_file" ]; then
         cp "$pkg_root/shared/$shared_file" "$target_mods/$mod/$shared_file"
@@ -217,7 +217,7 @@ for mod in "${MODS[@]}"; do
       cp "$pkg_root/shared/session-repos-logic.js" "$target_mods/$mod/session-repos-logic.js"
     fi
   fi
-  if [ "$mod" = "files-search" ] || [ "$mod" = "pr-review" ] || [ "$mod" = "git-history" ]; then
+  if [ "$mod" = "files-search" ] || [ "$mod" = "pr-review" ] || [ "$mod" = "git-history" ] || [ "$mod" = "agent-chat" ]; then
     for shared_file in dropdown-logic.js dropdown.js; do
       if [ -f "$pkg_root/shared/$shared_file" ]; then
         cp "$pkg_root/shared/$shared_file" "$target_mods/$mod/$shared_file"
