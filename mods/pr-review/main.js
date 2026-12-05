@@ -6,6 +6,7 @@ import {
   spaces, panes, focused, agents, terminals, exec,
   theme, settings, notify, hc, run, layout, props, shared, setShared, window,
 } from "herdr";
+import { resolveEditorialPalette, resolveEditorialFonts } from "./editorial-ui.js";
 import {
   READ_GIT_FLAGS,
   MAX_CONTEXT_SOURCE_BYTES,
@@ -15,6 +16,7 @@ import {
   isPrPanelVisible,
   resolveSessionAgentTabId,
   resolveWorkspaceFolder,
+  resolveWorkspaceCandidates,
   parseForEachRefOutput,
   inferPrBaseBranch,
   pickDefaultPrBranch,
@@ -72,8 +74,8 @@ const ACTIVE_DIFF_KEY = "pr-review.activeDiff";
 const SELECTION_KEY = "pr-review.selection";
 const REVIEWED_KEY = "pr-review.reviewed";
 const NOTES_KEY = "pr-review.notes";
-const AGENT_TABS_KEY = "cognivisor.spaceAgentTabs";
-const FLOWS_KEY = "cognivisor.flows";
+const AGENT_TABS_KEY = "foundry.spaceAgentTabs";
+const FLOWS_KEY = "foundry.flows";
 
 const DEFAULT_GIT_TIMEOUT_MS = 10000;
 const FETCH_GIT_TIMEOUT_MS = 30000;
@@ -366,11 +368,14 @@ export default class PrReview extends View {
     const allPanes = panes() || [];
     const agentTabs = safeReadObj(AGENT_TABS_KEY);
     const p = props() || {};
+    const foc = focused();
+    const focusedPaneId = foc?.pane || "";
     const spaceId = (this.isViewer && p.spaceId) || sp?.id || "";
     const sourceTabId = (this.isViewer && p.sourceTabId) || resolveSessionAgentTabId(sp, allPanes, agentTabs);
-    const workspaceFolder = resolveWorkspaceFolder(sp, allPanes, agentTabs);
+    const workspaceCandidates = resolveWorkspaceCandidates(sp, allPanes, agentTabs, focusedPaneId);
+    const workspaceFolder = workspaceCandidates[0] || "";
     const on = sp?.on || null;
-    return { space: sp, spaceId, sourceTabId, workspaceFolder, on, allPanes };
+    return { space: sp, spaceId, sourceTabId, workspaceFolder, workspaceCandidates, on, allPanes };
   }
 
   scheduleAgentTabRecord(spaceId, tabId, cx) {
@@ -417,7 +422,11 @@ export default class PrReview extends View {
     const gen = ++this.refreshGen;
     cx.notify();
 
-    if (!folder) {
+    const candidates = Array.isArray(ctx.workspaceCandidates) && ctx.workspaceCandidates.length > 0
+      ? ctx.workspaceCandidates
+      : (folder ? [folder] : []);
+
+    if (candidates.length === 0) {
       this.loading = false;
       this.notGitRepo = true;
       this.repoRoot = "";
@@ -429,10 +438,17 @@ export default class PrReview extends View {
     }
 
     cx.spawn(async (asyncCx) => {
-      const topRes = await runGit(["rev-parse", "--show-toplevel"], { cwd: folder, on: ctx.on });
-      if (this._closed || gen !== this.refreshGen) return;
+      let resolvedRoot = "";
+      for (const dir of candidates) {
+        const topRes = await runGit(["rev-parse", "--show-toplevel"], { cwd: dir, on: ctx.on, cx: asyncCx });
+        if (this._closed || gen !== this.refreshGen) return;
+        if (topRes.code === 0 && topRes.stdout?.trim()) {
+          resolvedRoot = normalizeGitPath(topRes.stdout.trim());
+          break;
+        }
+      }
 
-      if (topRes.code !== 0 || !topRes.stdout?.trim()) {
+      if (!resolvedRoot) {
         this.loading = false;
         this.notGitRepo = true;
         this.repoRoot = "";
@@ -443,7 +459,7 @@ export default class PrReview extends View {
         return;
       }
 
-      const repoRoot = normalizeGitPath(topRes.stdout.trim());
+      const repoRoot = resolvedRoot;
       const repoChanged = repoRoot !== this.repoRoot;
       this.repoRoot = repoRoot;
       this.repoName = basenamePath(repoRoot) || "repo";
@@ -644,6 +660,9 @@ export default class PrReview extends View {
     this.dropdownSearchQuery = "";
     if (this.dropdownSearchInput && typeof this.dropdownSearchInput.set_value === "function") {
       try { this.dropdownSearchInput.set_value(""); } catch {}
+    }
+    if (this.branches.length === 0 && !this.loading) {
+      this.loadRepoAndBranches(cx, { force: true });
     }
     cx.notify();
     this.pendingFocusTask = cx.timer.after(16, () => {
@@ -1265,26 +1284,32 @@ export default class PrReview extends View {
       notesByFile.set(n.file, (notesByFile.get(n.file) || 0) + 1);
     }
 
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
     const header = h_flex()
       .id("pr-panel-header")
-      .h(36)
-      .px(10)
-      .gap(6)
+      .h(44)
+      .px(14)
+      .gap(8)
       .flex_none()
       .items_center()
+      .bg(p.canvas)
       .border_b(1)
-      .border_color(t.border)
-      .child(svg(ICON_PR).size(13).flex_none().text_color(t.accent))
-      .child(div().text_size(12).font_semibold().text_color(t.foreground).child("PR Review"))
+      .border_color(p.borderHairline)
+      .child(svg(ICON_PR).size(13).flex_none().text_color(p.accent))
+      .child(div().font_family(fonts.serif).text_size(17).text_color(p.inkPrimary).child("PR Review"))
       .when(Boolean(this.repoName), (el) =>
         el.child(
           div()
-            .px(5)
+            .px(7)
             .py(1)
-            .rounded(4)
-            .bg(t.raised || t.chrome)
-            .text_size(10.5)
-            .text_color(t.muted)
+            .rounded_full()
+            .bg(p.elevated)
+            .border_1()
+            .border_color(p.borderHairline)
+            .font_family(fonts.mono)
+            .text_size(10)
+            .text_color(p.inkSecondary)
             .truncate()
             .max_w(110)
             .child(this.repoName)
@@ -1299,12 +1324,15 @@ export default class PrReview extends View {
             .flex_none()
             .child(
               div()
-                .px(5)
+                .px(7)
                 .py(1)
-                .rounded(4)
-                .bg(progress.reviewed === progress.total && progress.total > 0 ? hexWithAlpha(t.green || t.accent, "26") : (t.raised || t.chrome))
+                .rounded_full()
+                .border_1()
+                .border_color(progress.reviewed === progress.total && progress.total > 0 ? p.accentBorder : p.borderHairline)
+                .bg(progress.reviewed === progress.total && progress.total > 0 ? p.accentSoft : p.elevated)
+                .font_family(fonts.mono)
                 .text_size(10)
-                .text_color(progress.reviewed === progress.total && progress.total > 0 ? (t.green || t.accent) : t.muted)
+                .text_color(progress.reviewed === progress.total && progress.total > 0 ? p.accent : p.inkSecondary)
                 .child(`${progress.reviewed}/${progress.total} ✓`)
             )
         )
@@ -1312,35 +1340,36 @@ export default class PrReview extends View {
       .child(
         h_flex()
           .id("pr-fetch-btn")
-          .h(22)
-          .px(6)
-          .rounded(4)
+          .h(24)
+          .px(9)
+          .rounded_full()
           .border_1()
-          .border_color(t.border)
-          .bg(t.raised || t.background)
+          .border_color(p.borderHairline)
+          .bg(p.elevated)
           .items_center()
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(p.hover).border_color(p.borderStrong))
           .on_click((_e, clickCx) => this.fetchRemotes(clickCx))
           .child(
             div()
-              .text_size(10.5)
-              .text_color(this.fetching ? t.accent : t.foreground)
+              .font_family(fonts.mono)
+              .text_size(10)
+              .text_color(this.fetching ? p.accent : p.inkPrimary)
               .child(this.fetching ? "Fetching…" : "Fetch")
           )
       )
       .child(
         h_flex()
           .id("pr-refresh-btn")
-          .w(22)
-          .h(22)
-          .rounded(4)
+          .w(24)
+          .h(24)
+          .rounded_full()
           .items_center()
           .justify_center()
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(p.hover))
           .on_click((_e, clickCx) => this.loadRepoAndBranches(clickCx, { force: true }))
-          .child(div().text_size(12).text_color(t.muted).child("↻"))
+          .child(div().text_size(12).text_color(p.inkSecondary).child("↻"))
       );
 
     const branchControls = v_flex()
@@ -1607,7 +1636,7 @@ export default class PrReview extends View {
               })
             )
         )
-        .child(Scrollbar.vertical(this.filesScroll));
+        .child(Scrollbar.vertical("pr-files-list").absolute().top_0().bottom_0().right_0().w(8));
     }
 
     // Bottom Notes Drawer
@@ -1757,7 +1786,7 @@ export default class PrReview extends View {
                   })
                 )
             )
-            .child(Scrollbar.vertical(this.notesScroll))
+            .child(Scrollbar.vertical("pr-notes-list").absolute().top_0().bottom_0().right_0().w(8))
         )
       );
 

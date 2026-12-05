@@ -71,7 +71,7 @@ v_flex#file-viewer (size_full, bg(t.background), track_focus(viewerFocusHandle))
 
 ## Shared Bus & Performance Safeguards
 
-- `cognivisor.openFileTabs` adds optional `{ column, highlightSymbol, navSeq }` so repeated jumps to the same open file still re-center and highlight cleanly.
+- `foundry.openFileTabs` adds optional `{ column, highlightSymbol, navSeq }` so repeated jumps to the same open file still re-center and highlight cleanly.
 - `renderViewer` remains strictly pure (all shared updates and async navigation run in handlers/timers/spawns).
 - Single-pass `O(n)` lexing/parsing with per-file size caps (`400KB` viewer cap, `1600` chars/line syntax cap) prevents QuickJS `interrupted` timeouts.
 - All `git grep` fallbacks pass `--no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false`.

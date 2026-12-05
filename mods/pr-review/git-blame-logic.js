@@ -1,5 +1,5 @@
 // Pure zero-dependency Git Blame parser, formatter, LRU cache, and context-menu
-// geometry engine shared across herdr-cognivisor code & diff viewers.
+// geometry engine shared across herdr-foundry code & diff viewers.
 // Keep free of gpui-kit, gpui-base, herdr, and Node-only imports.
 
 export const BLAME_READ_GIT_FLAGS = Object.freeze([

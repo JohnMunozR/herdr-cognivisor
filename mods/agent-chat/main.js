@@ -1,4 +1,4 @@
-// Native GPUI Agent Chat View for Herdr Cognivisor (Claude Code & Antigravity CLI first-class, generic fallback).
+// Native GPUI Agent Chat View for Herdr Foundry (Claude Code & Antigravity CLI first-class, generic fallback).
 import { View, div, svg } from "gpui-kit";
 import {
   v_flex,
@@ -38,22 +38,33 @@ import {
   agentDisplayName,
   basenameOf,
   cleanInlineMarkdown,
+  computeBreathingDotFrame,
+  computeComposerHeight,
   describeWorkingActivity,
   detectAgentKind,
   estimateChatRowHeight,
+  extractFirstPromptFromTranscriptHead,
+  extractSlashCommandTerminalOutput,
   filterSlashCommands,
   formatMessageWithAttachments,
+  formatRelativeAge,
   formatTokenCount,
+  getModelPresetsForAgent,
   groupChatItems,
+  isSlashCommandMessage,
   normalizeAttachedPaths,
+  parseAgyModelsOutput,
+  parseAgyUsageOutput,
   parseChatMarkdownBlocks,
   parseClipboardFileUris,
   removeAttachedPath,
   resolveMainStackTarget,
   stripSubmitNewline,
+  summarizeSessionUsage,
   toggleTabChatMode,
 } from "./chat-logic.js";
 import {
+  encodeClaudeProjectDir,
   extractPidsFromHcGet,
   resolveAgySessionFile,
   resolveClaudeSessionFile,
@@ -67,6 +78,15 @@ import { parseBlockedCard } from "./card-parser.js";
 import { classifyMarkdownLink } from "./markdown-view-logic.js";
 import { computeDropdownMetrics } from "./dropdown-logic.js";
 import { createModLogger, renderErrorFallbackCard } from "./diagnostics.js";
+import {
+  resolveEditorialPalette,
+  resolveEditorialFonts,
+  renderEditorialSectionLabel,
+  renderSourceCard,
+  renderEditorialEmptyState,
+  extractSourceCardsFromTools,
+  withHexAlpha,
+} from "./editorial-ui.js";
 
 const ICON = {
   chat: "mods/agent-chat/icons/chat.svg",
@@ -90,8 +110,8 @@ const WATCH_DEBOUNCE_MS = 120;
 const WORKING_POLL_MS = 750;
 const IDLE_POLL_MS = 2500;
 const RELOCATE_COOLDOWN_MS = 4000;
-const PASTE_ACTION = "cognivisor_chat_paste";
-const PASTE_CONTEXT = "CognivisorChatComposer";
+const PASTE_ACTION = "foundry_chat_paste";
+const PASTE_CONTEXT = "FoundryChatComposer";
 let pasteKeysBound = false;
 
 function bindComposerPasteKeys(cx) {
@@ -154,9 +174,10 @@ export default class AgentChat extends View {
     this.scrollHandle = VirtualListScrollHandle.new();
     this.composer = TextareaState.new({
       placeholder: "Reply to agent… (Enter to send, Shift+Enter for newline, / for commands)",
-      rows: 2,
+      rows: 1,
     });
-    this.composer.set_auto_grow?.(1, 6);
+    this.composer.set_soft_wrap?.(true);
+    this.composer.set_auto_grow?.(1, 3);
     this.typed = ["", ""];
     this.composer.on("change", (_e, cx) => {
       const v = this.composer?.value?.() ?? "";
@@ -206,6 +227,16 @@ export default class AgentChat extends View {
     this.expandedIds = new Set();
     this.allToolsExpanded = false;
     this.blockedCard = null;
+    this.slashOutputs = [];
+    this.slashCaptureTasks = [];
+    this.activeQuickMenu = null; // null | "model" | "usage" | "resume"
+    this.recentSessions = [];
+    this.loadingSessions = false;
+    this.planModels = [];
+    this.planModelsFetchedAt = 0;
+    this.loadingModels = false;
+    this.accountQuota = [];
+    this.loadingQuota = false;
     this.slashOpen = false;
     this.slashQuery = "";
     this.slashIndex = 0;
@@ -213,6 +244,7 @@ export default class AgentChat extends View {
     this.awaitingReplyUntil = 0;
     this.workingStartedAt = 0;
     this.workingPulse = 0;
+    this.breathPhase = 0;
     this.copiedId = null;
     this.userScrolledUp = false;
     this.pendingScrollToBottom = false;
@@ -228,15 +260,18 @@ export default class AgentChat extends View {
     this.wasVisible = false;
 
     this.pollTask = cx.timer.every(WORKING_POLL_MS, (cx) => this.onPollTick(cx));
+    this.breathTask = cx.timer.every(60, (cx) => this.onBreathTick(cx));
   }
 
   close() {
     try { this.logger?.dispose?.(); } catch {}
     try { this.pollTask?.cancel(); } catch {}
+    try { this.breathTask?.cancel(); } catch {}
     try { this.watchDebounceTask?.cancel(); } catch {}
     try { this.pendingSwitchTask?.cancel(); } catch {}
     try { this.resizeTask?.cancel(); } catch {}
     try { this.copiedResetTask?.cancel(); } catch {}
+    this.cancelSlashCaptureTasks();
     this.stopWatcher();
     try { this.composer?.release(); } catch {}
     try { this.scrollHandle?.release(); } catch {}
@@ -309,6 +344,17 @@ export default class AgentChat extends View {
     };
   }
 
+  onBreathTick(cx) {
+    if (!isMainChatVisible()) return;
+    const isThinking =
+      this.activeAgent?.status === "working" ||
+      this.sending ||
+      Date.now() < this.awaitingReplyUntil;
+    if (!isThinking) return;
+    this.breathPhase = (this.breathPhase + 0.16) % (Math.PI * 200);
+    cx.notify();
+  }
+
   onPollTick(cx) {
     if (!isMainChatVisible()) return;
     const { agent } = this.resolveCurrentContext();
@@ -346,6 +392,10 @@ export default class AgentChat extends View {
       this.visibleRows = [];
       this.rowHeights = [];
       this.blockedCard = null;
+      this.slashOutputs = [];
+      this.cancelSlashCaptureTasks();
+      this.activeQuickMenu = null;
+      this.recentSessions = [];
       this.visibleLimit = DEFAULT_INITIAL_WINDOW;
       this.userScrolledUp = false;
       this.pendingScrollToBottom = true;
@@ -547,23 +597,106 @@ export default class AgentChat extends View {
     }
   }
 
+  cancelSlashCaptureTasks() {
+    for (const task of this.slashCaptureTasks || []) {
+      try { task?.cancel?.(); } catch {}
+    }
+    this.slashCaptureTasks = [];
+  }
+
+  async readTerminalScreenLines(address) {
+    if (!address) return [];
+    try {
+      if (typeof terminalRows === "function") {
+        const snap = terminalRows(address, 0, 120);
+        if (snap && Array.isArray(snap.rows) && snap.rows.length > 0) {
+          return snap.rows.map((r) => (r.cells || []).map((c) => c.text || "").join(""));
+        }
+      }
+    } catch {
+      // fall through to hc read
+    }
+    try {
+      const res = await hc(["read", "--lines", "120", address]);
+      const raw = typeof res === "string" ? res : res?.stdout || "";
+      return raw ? raw.split(/\r?\n/) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async sendSlashTerminalKeys(address, keysList, entryId, beforeLines, command, cx) {
+    if (!address || !Array.isArray(keysList) || keysList.length === 0) return;
+    try {
+      for (const k of keysList) {
+        await hc(["keys", address, k]);
+      }
+      cx.timer.after(220, (c) => this.captureSlashCommandOutput(address, entryId, beforeLines, command, c));
+      cx.timer.after(700, (c) => this.captureSlashCommandOutput(address, entryId, beforeLines, command, c));
+    } catch (err) {
+      this.logger?.error?.("slash-keys", err);
+    }
+  }
+
+  async captureSlashCommandOutput(address, entryId, beforeLines, command, cx) {
+    if (!address || !this.activeAgent || this.activeAgent.address !== address) return;
+    const afterLines = await this.readTerminalScreenLines(address);
+    const parsed = extractSlashCommandTerminalOutput(beforeLines, afterLines, command);
+    const entry = (this.slashOutputs || []).find((o) => o.id === entryId);
+    if (!entry) return;
+    const changed =
+      entry.pending ||
+      entry.output !== parsed.output ||
+      entry.isInteractiveMenu !== parsed.isInteractiveMenu;
+    entry.pending = false;
+    entry.output = parsed.output;
+    entry.isInteractiveMenu = parsed.isInteractiveMenu;
+    entry.menuOptions = parsed.menuOptions;
+    entry.beforeLines = beforeLines;
+    if (changed) {
+      this.heightCache.delete(entry);
+      this.rebuildVisibleRows();
+      if (!this.userScrolledUp && this.visibleRows.length > 0) {
+        try {
+          this.scrollHandle.scroll_to_item(this.visibleRows.length - 1);
+        } catch {}
+      }
+      cx.notify();
+    }
+  }
+
   rebuildVisibleRows() {
-    const all = this.groupedItems || [];
+    const allBase = this.groupedItems || [];
+    const extras = this.slashOutputs || [];
+    const all = extras.length > 0 ? [...allBase, ...extras] : allBase;
     const sliceStart = Math.max(0, all.length - this.visibleLimit);
     this.visibleRows = sliceStart > 0 ? all.slice(sliceStart) : all;
+    let latestToolGroupId = null;
+    for (let i = this.visibleRows.length - 1; i >= 0; i -= 1) {
+      if (this.visibleRows[i]?.kind === "tool_group") {
+        latestToolGroupId = this.visibleRows[i].id;
+        break;
+      }
+    }
+    this.latestToolGroupId = latestToolGroupId;
+    const { chatFontSize } = this.getLayoutSettings();
     const widthBucket = Math.round(this.contentWidth / 40) * 40;
     const heights = new Array(this.visibleRows.length);
     for (let i = 0; i < this.visibleRows.length; i += 1) {
       const item = this.visibleRows[i];
       const expanded = this.isItemExpanded(item);
+      const isCompactGroup = item?.kind === "tool_group" && !expanded && item.id !== latestToolGroupId && !(item.calls || []).some((c) => c.status === "running");
       let cached = this.heightCache.get(item);
-      if (!cached || cached.w !== widthBucket || cached.exp !== expanded) {
-        const h = estimateChatRowHeight(
-          item,
-          this.contentWidth,
-          expanded ? new Set([item.id]) : null,
-        );
-        cached = { w: widthBucket, exp: expanded, h };
+      if (!cached || cached.w !== widthBucket || cached.exp !== expanded || cached.cmp !== isCompactGroup || cached.fs !== chatFontSize) {
+        const h = isCompactGroup
+          ? 40
+          : estimateChatRowHeight(
+              item,
+              this.contentWidth,
+              expanded ? new Set([item.id]) : null,
+              chatFontSize,
+            );
+        cached = { w: widthBucket, exp: expanded, cmp: isCompactGroup, fs: chatFontSize, h };
         this.heightCache.set(item, cached);
       }
       heights[i] = cached.h;
@@ -670,7 +803,7 @@ export default class AgentChat extends View {
       }
 
       // 2. Check clipboard for image (image/png)
-      const dir = `${appHome()}/cognivisor/attachments`;
+      const dir = `${appHome()}/foundry/attachments`;
       await fs.mkdir(dir, { recursive: true });
       const outPath = `${dir}/paste-${Date.now()}.png`;
       const imgRes = await exec(
@@ -742,26 +875,57 @@ export default class AgentChat extends View {
     const { agent } = this.resolveCurrentContext();
     if (!agent?.address) return;
 
+    const isSlash = isSlashCommandMessage(text);
+    const beforeSlashLines = isSlash ? await this.readTerminalScreenLines(agent.address) : null;
+    let slashEntryId = null;
+
     this.sending = true;
     this.workingStartedAt = Date.now();
-    this.awaitingReplyUntil = this.workingStartedAt + 8000;
+    this.awaitingReplyUntil = isSlash ? this.workingStartedAt + 2200 : this.workingStartedAt + 8000;
     this.slashOpen = false;
     this.attachedFiles = [];
     this.typed = ["", ""];
     this.composer.set_value("");
     this.userScrolledUp = false;
     this.pendingScrollToBottom = true;
+
+    if (isSlash) {
+      slashEntryId = `slash-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const entry = {
+        id: slashEntryId,
+        kind: "slash_output",
+        command: text,
+        output: "",
+        pending: true,
+        isInteractiveMenu: false,
+        menuOptions: [],
+        beforeLines: beforeSlashLines || [],
+        ts: Date.now(),
+      };
+      this.slashOutputs = [...(this.slashOutputs || []).slice(-11), entry];
+      this.rebuildVisibleRows();
+    }
     cx.notify();
 
     try {
-      await hc(["send", "--json", agent.address, text]);
-      await hc(["keys", agent.address, "Enter"]);
+      await hc(["send", "--force", "--json", agent.address, text]);
     } catch (err) {
       this.logger?.error?.("send-message", err);
     } finally {
       this.sending = false;
-      cx.timer.after(200, (cx) => this.refreshTranscript(cx, { forceLocate: !this.sessionPath }));
-      cx.timer.after(900, (cx) => this.refreshTranscript(cx, { forceLocate: !this.sessionPath }));
+      const forceLocateSession =
+        !this.sessionPath || /^\/(?:clear|new|resume)(?:\s|$)/i.test(text);
+      cx.timer.after(200, (cx) => this.refreshTranscript(cx, { forceLocate: forceLocateSession }));
+      cx.timer.after(900, (cx) => this.refreshTranscript(cx, { forceLocate: forceLocateSession }));
+      if (isSlash && slashEntryId) {
+        this.cancelSlashCaptureTasks();
+        for (const delay of [260, 650, 1300, 2200]) {
+          const tHandle = cx.timer.after(delay, (c) => {
+            this.captureSlashCommandOutput(agent.address, slashEntryId, beforeSlashLines || [], text, c);
+          });
+          this.slashCaptureTasks.push(tHandle);
+        }
+      }
       cx.notify();
     }
   }
@@ -830,89 +994,110 @@ export default class AgentChat extends View {
   // Rendering
   // -------------------------------------------------------------------------
 
+  renderBreathingDot(color, boxSize = 16) {
+    const f = computeBreathingDotFrame(this.breathPhase, boxSize);
+    return div()
+      .relative()
+      .flex()
+      .items_center()
+      .justify_center()
+      .w(f.box)
+      .h(f.box)
+      .flex_none()
+      .child(
+        div()
+          .absolute()
+          .w(f.haloSize)
+          .h(f.haloSize)
+          .rounded_full()
+          .bg(withHexAlpha(color, f.haloAlpha))
+      )
+      .child(
+        div()
+          .w(f.coreSize)
+          .h(f.coreSize)
+          .rounded_full()
+          .bg(color)
+      );
+  }
+
   renderHeader(agent, t, mono, cx) {
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
     const kind = detectAgentKind(agent);
     const name = agentDisplayName(agent);
     const status = agent?.status || "idle";
-    const statusColor =
-      status === "working"
-        ? (t.accent || t.ansi4)
-        : status === "blocked"
-          ? (t.ansi3 || t.accent)
-          : status === "done"
-            ? (t.ansi2 || t.foreground)
-            : t.muted;
-    const statusLabel =
-      status === "working"
-        ? "Working"
-        : status === "blocked"
-          ? "Needs input"
-          : status === "done"
-            ? "Done"
-            : "Idle";
+    const isThinking =
+      status === "working" || this.sending || Date.now() < this.awaitingReplyUntil;
+    const statusLabel = isThinking
+      ? "Synthesizing..."
+      : status === "blocked"
+        ? "Needs input"
+        : status === "done"
+          ? "Completed"
+          : "Standby";
 
     const usage = this.parserState?.usage;
     const modelLabel = usage?.model || "";
     const tokenTotal = (usage?.inputTokens || 0) + (usage?.outputTokens || 0);
 
-    const { uiFont } = this.getLayoutSettings();
-
     return h_flex()
-      .h(34)
-      .px(12)
-      .gap(8)
+      .h(40)
+      .px(16)
+      .gap(10)
       .items_center()
       .justify_between()
       .flex_none()
-      .bg(t.chrome || t.background)
+      .bg(p.surface)
       .border_b(1)
-      .border_color(t.border)
-      .when(Boolean(uiFont), (el) => el.font_family(uiFont))
+      .border_color(p.borderHairline)
+      .font_family(fonts.sans)
       .child(
         h_flex()
-          .gap(8)
+          .gap(10)
           .items_center()
           .min_w(0)
-          .child(svg(ICON.chat).size(13).flex_none().text_color(t.accent || t.foreground))
+          .child(svg(ICON.chat).size(14).flex_none().text_color(isThinking ? p.accent : p.inkSecondary))
           .child(
             div()
-              .text_size(12)
-              .font_semibold()
-              .text_color(t.foreground)
+              .font_family(fonts.serif)
+              .text_size(15.5)
+              .text_color(p.inkPrimary)
               .child(name)
           )
           .child(
             h_flex()
-              .h(20)
-              .px(7)
+              .h(22)
+              .px(9)
               .gap(5)
               .items_center()
               .rounded_full()
-              .bg(t.raised || t.background)
+              .bg(isThinking ? p.accentSoft : p.elevated)
               .border_1()
-              .border_color(t.border)
+              .border_color(isThinking ? p.accentBorder : p.borderHairline)
               .child(
-                status === "working" || this.sending || Date.now() < this.awaitingReplyUntil
-                  ? svg(ICON.spinner).size(11).flex_none().text_color(t.accent || t.working || statusColor).spin(900)
-                  : div().w(6).h(6).rounded_full().bg(statusColor),
+                isThinking
+                  ? this.renderBreathingDot(p.accent, 12)
+                  : div()
+                      .w(6)
+                      .h(6)
+                      .rounded_full()
+                      .bg(status === "blocked" ? p.blocked : p.inkMuted)
               )
               .child(
                 div()
+                  .font_family(fonts.mono)
                   .text_size(10.5)
-                  .text_color(t.muted)
-                  .child(
-                    status === "working" || this.sending || Date.now() < this.awaitingReplyUntil
-                      ? "Working"
-                      : statusLabel,
-                  ),
+                  .text_color(isThinking ? p.accent : p.inkSecondary)
+                  .child(statusLabel)
               )
           )
           .when(Boolean(modelLabel), (el) =>
             el.child(
               div()
                 .text_size(10.5)
-                .font_family(mono)
-                .text_color(t.dim || t.muted)
+                .font_family(fonts.mono)
+                .text_color(p.inkMuted)
                 .truncate()
                 .child(modelLabel)
             )
@@ -920,17 +1105,24 @@ export default class AgentChat extends View {
           .when(tokenTotal > 0, (el) =>
             el.child(
               div()
-                .text_size(10.5)
-                .font_family(mono)
-                .text_color(t.dim || t.muted)
+                .px(6)
+                .py(1)
+                .rounded_full()
+                .bg(p.elevated)
+                .border_1()
+                .border_color(p.borderHairline)
+                .text_size(10)
+                .font_family(fonts.mono)
+                .text_color(p.inkMuted)
                 .child(`${formatTokenCount(tokenTotal)} tok`)
             )
           )
           .when(kind === "other" && !this.sessionPath, (el) =>
             el.child(
               div()
+                .font_family(fonts.mono)
                 .text_size(10.5)
-                .text_color(t.dim || t.muted)
+                .text_color(p.inkMuted)
                 .child("(terminal transcript)")
             )
           )
@@ -943,15 +1135,15 @@ export default class AgentChat extends View {
           .child(
             h_flex()
               .id("agent-chat-toggle-tools")
-              .h(22)
-              .px(8)
+              .h(26)
+              .px(10)
               .items_center()
-              .rounded(4)
+              .rounded_full()
               .border_1()
-              .border_color(t.border)
-              .bg(t.raised || t.background)
+              .border_color(this.allToolsExpanded ? p.accentBorder : p.borderHairline)
+              .bg(this.allToolsExpanded ? p.accentSoft : p.elevated)
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
+              .hover((s) => s.bg(p.hover).border_color(p.borderStrong))
               .on_click((_e, cx) => {
                 this.allToolsExpanded = !this.allToolsExpanded;
                 this.rebuildVisibleRows();
@@ -959,34 +1151,42 @@ export default class AgentChat extends View {
               })
               .child(
                 div()
+                  .font_family(fonts.mono)
                   .text_size(10.5)
-                  .text_color(t.muted)
-                  .child(this.allToolsExpanded ? "Collapse tools" : "Expand tools")
+                  .text_color(this.allToolsExpanded ? p.accent : p.inkSecondary)
+                  .child(this.allToolsExpanded ? "Hide sources" : "Expand sources")
               )
           )
           .child(
             h_flex()
               .id("agent-chat-open-terminal")
-              .h(22)
-              .px(8)
+              .h(26)
+              .px(10)
               .gap(5)
               .items_center()
-              .rounded(4)
+              .rounded_full()
               .border_1()
-              .border_color(t.border)
-              .bg(t.raised || t.background)
+              .border_color(p.borderHairline)
+              .bg(p.elevated)
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
+              .hover((s) => s.bg(p.hover).border_color(p.borderStrong))
               .tooltip("Switch to raw terminal view")
               .on_click((_e, cx) => this.switchToTerminal(cx))
-              .child(svg(ICON.terminal).size(11).text_color(t.muted))
-              .child(div().text_size(10.5).font_medium().text_color(t.foreground).child("Terminal"))
+              .child(svg(ICON.terminal).size(11).text_color(p.inkSecondary))
+              .child(
+                div()
+                  .font_family(fonts.mono)
+                  .text_size(10.5)
+                  .font_medium()
+                  .text_color(p.inkPrimary)
+                  .child("Terminal")
+              )
           )
       );
   }
 
   columnPad() {
-    return Math.max(20, Math.floor((Math.max(320, this.contentWidth || 720) - 760) / 2));
+    return Math.max(24, Math.floor((Math.max(320, this.contentWidth || 740) - 740) / 2));
   }
 
   getLayoutSettings() {
@@ -995,7 +1195,7 @@ export default class AgentChat extends View {
       const rawOpts = typeof layoutOptions === "function" ? layoutOptions() : null;
       if (rawOpts && typeof rawOpts === "object") opts = rawOpts;
     } catch {}
-    const custom = safeSharedObj("cognivisor.layoutSettings");
+    const custom = safeSharedObj("foundry.layoutSettings");
     const previewFont = typeof props?.()?.previewChatFont === "string" ? props().previewChatFont.trim() : "";
     const customFont = typeof custom.chatFont === "string" ? custom.chatFont.trim() : "";
     const chatFont = previewFont || customFont;
@@ -1022,24 +1222,32 @@ export default class AgentChat extends View {
       .child(this.renderItemBody(item, t, mono, cx, chatFontSize));
   }
 
-  renderItemBody(item, t, mono, cx, chatFontSize = 13) {
+  renderItemBody(item, t, mono, cx, chatFontSize = 14) {
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
+
     if (item.kind === "user") {
-      const { chatFont } = this.getLayoutSettings();
-      return h_flex()
+      const titleSize = Math.max(20, Math.min(28, chatFontSize + 7));
+      return v_flex()
         .w_full()
-        .child(div().flex_1())
+        .pt(12)
+        .pb(6)
+        .gap(5)
+        .border_t(1)
+        .border_color(p.borderHairline)
         .child(
           div()
-            .max_w(580)
-            .px(13)
-            .py(9)
-            .rounded(12)
-            .bg(t.raised || t.chrome || t.background)
-            .border_1()
-            .border_color(t.border)
-            .when(Boolean(chatFont), (el) => el.font_family(chatFont))
-            .text_size(chatFontSize)
-            .text_color(t.foreground)
+            .font_family(fonts.mono)
+            .text_size(10)
+            .text_color(p.inkMuted)
+            .child("QUERY")
+        )
+        .child(
+          div()
+            .w_full()
+            .font_family(fonts.serif)
+            .text_size(titleSize)
+            .text_color(p.inkPrimary)
             .child(item.text)
         );
     }
@@ -1047,20 +1255,56 @@ export default class AgentChat extends View {
     if (item.kind === "assistant") {
       const copied = this.copiedId === item.id;
       const { chatFont } = this.getLayoutSettings();
+      const bodyFont = chatFont || fonts.sans;
       const blocks = parseChatMarkdownBlocks(item.markdown || "");
+      const isLastRow = this.visibleRows?.[this.visibleRows.length - 1]?.id === item.id;
+      const isStreaming = Boolean(
+        isLastRow && (this.activeAgent?.status === "working" || this.sending)
+      );
+
       return v_flex()
         .w_full()
         .min_w(0)
-        .gap(6)
-        .when(Boolean(chatFont), (el) => el.font_family(chatFont))
-        .children(blocks.map((b) => this.renderMarkdownBlock(b, t, mono, chatFont, chatFontSize)))
-        .when(copied, (el) =>
-          el.child(
-            h_flex()
-              .w_full()
-              .child(div().flex_1())
-              .child(div().text_size(10).text_color(t.accent || t.muted).child("Copied to clipboard"))
-          )
+        .gap(10)
+        .pt(4)
+        .pb(6)
+        .font_family(bodyFont)
+        .child(
+          h_flex()
+            .items_center()
+            .gap(8)
+            .child(
+              isStreaming
+                ? this.renderBreathingDot(p.accent, 14)
+                : div()
+                    .w(7)
+                    .h(7)
+                    .rounded_full()
+                    .bg(p.inkMuted)
+            )
+            .child(
+              div()
+                .font_family(fonts.mono)
+                .text_size(11)
+                .text_color(isStreaming ? p.accent : p.inkSecondary)
+                .child(isStreaming ? "Synthesizing..." : "Answer")
+            )
+            .when(copied, (el) =>
+              el.child(
+                div()
+                  .font_family(fonts.mono)
+                  .text_size(10)
+                  .text_color(p.accent)
+                  .child("· Copied")
+              )
+            )
+        )
+        .child(
+          v_flex()
+            .w_full()
+            .min_w(0)
+            .gap(7)
+            .children(blocks.map((b) => this.renderMarkdownBlock(b, t, mono, bodyFont, chatFontSize, fonts)))
         );
     }
 
@@ -1068,29 +1312,36 @@ export default class AgentChat extends View {
       const expanded = this.isItemExpanded(item);
       return v_flex()
         .w_full()
-        .gap(4)
+        .gap(5)
         .child(
           h_flex()
             .h(24)
-            .px(8)
-            .gap(5)
+            .px(6)
+            .gap(6)
             .items_center()
             .rounded(6)
             .cursor_pointer()
-            .child(svg(expanded ? ICON.chevDown : ICON.chevRight).size(11).text_color(t.dim || t.muted))
-            .child(div().text_size(11).text_color(t.dim || t.muted).child("Thinking"))
+            .hover((s) => s.bg(p.hover))
+            .child(svg(expanded ? ICON.chevDown : ICON.chevRight).size(11).text_color(p.inkMuted))
+            .child(
+              div()
+                .font_family(fonts.mono)
+                .text_size(10.5)
+                .text_color(p.inkSecondary)
+                .child("REASONING")
+            )
         )
         .when(expanded, (el) =>
           el.child(
             div()
-              .px(10)
-              .py(7)
-              .rounded(6)
-              .bg(t.chrome || t.raised || t.background)
+              .px(12)
+              .py(9)
+              .rounded(10)
+              .bg(p.surface)
               .border_1()
-              .border_color(t.border)
-              .text_size(11.5)
-              .text_color(t.muted)
+              .border_color(p.borderHairline)
+              .text_size(12)
+              .text_color(p.inkSecondary)
               .child(item.text)
           )
         );
@@ -1101,43 +1352,306 @@ export default class AgentChat extends View {
       const calls = item.calls || [];
       const anyRunning = calls.some((c) => c.status === "running");
       const anyError = calls.some((c) => c.status === "error");
+      const isFeatured = expanded || anyRunning || item.id === this.latestToolGroupId;
+
+      if (!isFeatured) {
+        const badgeCount = Math.min(3, calls.length);
+        return h_flex()
+          .w_full()
+          .h(32)
+          .px(11)
+          .gap(8)
+          .items_center()
+          .rounded(10)
+          .bg(p.surface)
+          .border_1()
+          .border_color(anyError ? p.error : p.borderHairline)
+          .cursor_pointer()
+          .hover((s) => s.bg(p.hover).border_color(p.borderStrong))
+          .child(
+            div()
+              .font_family(fonts.mono)
+              .text_size(10)
+              .text_color(p.inkSecondary)
+              .flex_none()
+              .child("SOURCES")
+          )
+          .child(
+            h_flex()
+              .gap(3)
+              .items_center()
+              .flex_none()
+              .children(
+                Array.from({ length: badgeCount }, (_v, idx) =>
+                  div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(15)
+                    .h(15)
+                    .rounded(4)
+                    .bg(p.elevated)
+                    .border_1()
+                    .border_color(p.borderStrong)
+                    .font_family(fonts.mono)
+                    .text_size(9.5)
+                    .text_color(p.inkPrimary)
+                    .child(String(idx + 1))
+                )
+              )
+          )
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .font_family(fonts.sans)
+              .text_size(11.5)
+              .text_color(p.inkSecondary)
+              .child(item.summary || `${calls.length} sources`)
+          )
+          .child(svg(ICON.chevRight).size(11).flex_none().text_color(p.inkMuted));
+      }
+
+      const sourceCards = extractSourceCardsFromTools(
+        calls.map((c) => ({
+          name: c.toolName || c.category || "tool",
+          target: c.filePath || c.summary || "",
+          summary: c.summary || "",
+          status: c.status || "done",
+          path: c.filePath || "",
+        })),
+        3,
+      );
+      const extraCount = Math.max(0, calls.length - sourceCards.length);
 
       return v_flex()
         .w_full()
-        .gap(6)
+        .gap(8)
+        .py(2)
         .child(
-          h_flex()
-            .h(28)
-            .px(10)
-            .gap(6)
-            .items_center()
-            .rounded_full()
-            .bg(t.raised || t.chrome || t.background)
-            .border_1()
-            .border_color(anyRunning ? (t.accent || t.border) : anyError ? (t.ansi1 || t.border) : t.border)
-            .cursor_pointer()
-            .child(
-              svg(toolCategoryIcon(calls[0]?.category))
-                .size(12)
-                .flex_none()
-                .text_color(anyRunning ? (t.accent || t.foreground) : anyError ? (t.ansi1 || t.foreground) : t.muted)
-            )
-            .child(
-              div()
-                .text_size(11.5)
-                .text_color(t.foreground)
-                .truncate()
-                .child(anyRunning ? `Running · ${item.summary}` : item.summary)
-            )
-            .child(svg(expanded ? ICON.chevDown : ICON.chevRight).size(11).flex_none().text_color(t.muted))
+          renderEditorialSectionLabel({
+            text: anyRunning ? "Inspecting sources" : "Sources & activity",
+            count: calls.length,
+            palette: p,
+            monoFont: fonts.mono,
+            rightEl: h_flex()
+              .items_center()
+              .gap(5)
+              .cursor_pointer()
+              .child(
+                div()
+                  .font_family(fonts.mono)
+                  .text_size(10)
+                  .text_color(p.inkMuted)
+                  .child(extraCount > 0 && !expanded ? `+${extraCount} more` : expanded ? "Hide details" : "Details")
+              )
+              .child(svg(expanded ? ICON.chevDown : ICON.chevRight).size(11).text_color(p.inkMuted)),
+          })
+        )
+        .when(sourceCards.length > 0, (el) =>
+          el.child(
+            h_flex()
+              .w_full()
+              .gap(10)
+              .children(
+                sourceCards.map((sc) =>
+                  renderSourceCard({
+                    index: sc.index,
+                    title: sc.title,
+                    domain: sc.domain,
+                    status: sc.status,
+                    palette: p,
+                    sansFont: fonts.sans,
+                    monoFont: fonts.mono,
+                  })
+                )
+              )
+          )
         )
         .when(expanded, (el) =>
           el.child(
             v_flex()
               .w_full()
               .gap(6)
-              .pl(12)
+              .pt(2)
               .children(calls.map((c) => this.renderToolDetail(c, t, mono)))
+          )
+        );
+    }
+
+    if (item.kind === "slash_output") {
+      const addr = this.activeAgent?.address;
+      const bodyText = item.pending
+        ? "Running command in terminal…"
+        : item.output || "(No terminal output — open Terminal to inspect)";
+      const opts = Array.isArray(item.menuOptions) ? item.menuOptions : [];
+
+      return v_flex()
+        .w_full()
+        .rounded(10)
+        .bg(p.surface)
+        .border_1()
+        .border_color(item.isInteractiveMenu ? p.accentBorder : p.borderStrong)
+        .overflow_hidden()
+        .child(
+          h_flex()
+            .h(32)
+            .px(12)
+            .gap(8)
+            .items_center()
+            .justify_between()
+            .bg(p.elevated)
+            .border_b(1)
+            .border_color(p.borderHairline)
+            .child(
+              h_flex()
+                .gap(7)
+                .items_center()
+                .min_w(0)
+                .child(svg(ICON.terminal).size(12).flex_none().text_color(p.accent))
+                .child(
+                  div()
+                    .font_family(fonts.mono)
+                    .text_size(11.5)
+                    .font_semibold()
+                    .text_color(p.accent)
+                    .truncate()
+                    .child(item.command || "/command")
+                )
+                .when(item.isInteractiveMenu, (el) =>
+                  el.child(
+                    div()
+                      .px(6)
+                      .py(0.5)
+                      .rounded_full()
+                      .bg(p.accentSoft)
+                      .border_1()
+                      .border_color(p.accentBorder)
+                      .font_family(fonts.mono)
+                      .text_size(9.5)
+                      .text_color(p.accent)
+                      .child("INTERACTIVE")
+                  )
+                )
+            )
+            .child(
+              h_flex()
+                .gap(5)
+                .items_center()
+                .flex_none()
+                .child(
+                  h_flex()
+                    .id(`slash-open-term-${item.id}`)
+                    .h(22)
+                    .px(8)
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.borderHairline)
+                    .bg(p.surface)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(p.hover).border_color(p.accent))
+                    .on_click((_e, clickCx) => this.switchToTerminal(clickCx))
+                    .child(div().font_family(fonts.mono).text_size(10).text_color(p.inkPrimary).child("Terminal"))
+                )
+                .child(
+                  h_flex()
+                    .id(`slash-dismiss-${item.id}`)
+                    .w(20)
+                    .h(20)
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_color(p.inkMuted)
+                    .hover((s) => s.bg(p.hover).text_color(p.inkPrimary))
+                    .on_click((_e, clickCx) => {
+                      this.slashOutputs = (this.slashOutputs || []).filter((o) => o.id !== item.id);
+                      this.rebuildVisibleRows();
+                      clickCx.notify();
+                    })
+                    .child(svg(ICON.close).size(10))
+                )
+            )
+        )
+        .child(
+          div()
+            .w_full()
+            .px(12)
+            .py(10)
+            .font_family(fonts.mono)
+            .text_size(11.5)
+            .text_color(item.pending || !item.output ? p.inkMuted : p.inkPrimary)
+            .child(bodyText)
+        )
+        .when(item.isInteractiveMenu && Boolean(addr), (el) =>
+          el.child(
+            v_flex()
+              .w_full()
+              .px(12)
+              .pb(10)
+              .pt(6)
+              .gap(6)
+              .border_t(1)
+              .border_color(p.borderHairline)
+              .when(opts.length > 0, (wrap) =>
+                wrap.child(
+                  h_flex()
+                    .gap(6)
+                    .flex_wrap()
+                    .children(
+                      opts.map((opt, idx) =>
+                        h_flex()
+                          .id(`slash-opt-${item.id}-${idx}`)
+                          .h(26)
+                          .px(10)
+                          .gap(5)
+                          .items_center()
+                          .rounded_full()
+                          .border_1()
+                          .border_color(opt.selected ? p.accentBorder : p.borderStrong)
+                          .bg(opt.selected ? p.accentSoft : p.elevated)
+                          .cursor_pointer()
+                          .hover((s) => s.bg(p.hover).border_color(p.accent))
+                          .on_click((_e, clickCx) => {
+                            this.sendSlashTerminalKeys(addr, opt.submitKeys || ["Enter"], item.id, item.beforeLines || [], item.command, clickCx);
+                          })
+                          .child(div().font_family(fonts.mono).text_size(10).text_color(p.accent).child(String(opt.index)))
+                          .child(div().text_size(11).text_color(p.inkPrimary).truncate().max_w(260).child(opt.label))
+                      )
+                    )
+                )
+              )
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .children(
+                    [
+                      { label: "↑", keys: ["Up"] },
+                      { label: "↓", keys: ["Down"] },
+                      { label: "Enter", keys: ["Enter"] },
+                      { label: "Esc", keys: ["Escape"] },
+                    ].map((ctl) =>
+                      h_flex()
+                        .id(`slash-key-${item.id}-${ctl.label}`)
+                        .h(22)
+                        .px(8)
+                        .items_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(p.borderHairline)
+                        .bg(p.elevated)
+                        .cursor_pointer()
+                        .hover((s) => s.bg(p.hover).border_color(p.borderStrong))
+                        .on_click((_e, clickCx) => {
+                          this.sendSlashTerminalKeys(addr, ctl.keys, item.id, item.beforeLines || [], item.command, clickCx);
+                        })
+                        .child(div().font_family(fonts.mono).text_size(10).text_color(p.inkSecondary).child(ctl.label))
+                    )
+                  )
+              )
           )
         );
     }
@@ -1146,18 +1660,24 @@ export default class AgentChat extends View {
       const q = item.question;
       return v_flex()
         .w_full()
-        .p(10)
-        .gap(6)
-        .rounded(8)
-        .bg(t.raised || t.chrome || t.background)
+        .p(12)
+        .gap(7)
+        .rounded(10)
+        .bg(p.surface)
         .border_1()
-        .border_color(t.border)
-        .child(div().text_size(12).font_semibold().text_color(t.foreground).child(q?.prompt || "Question"))
+        .border_color(p.borderHairline)
+        .child(
+          div()
+            .font_family(fonts.serif)
+            .text_size(15)
+            .text_color(p.inkPrimary)
+            .child(q?.prompt || "Question")
+        )
         .children(
           (q?.options || []).map((opt) =>
             div()
-              .text_size(11.5)
-              .text_color(opt.recommended ? (t.accent || t.foreground) : t.muted)
+              .text_size(12)
+              .text_color(opt.recommended ? p.accent : p.inkSecondary)
               .child(`${opt.index}. ${opt.label}`)
           )
         );
@@ -1166,57 +1686,59 @@ export default class AgentChat extends View {
     return div()
       .w_full()
       .py(2)
+      .font_family(fonts.mono)
       .text_size(11)
-      .text_color(t.dim || t.muted)
+      .text_color(p.inkMuted)
       .child(item.text || "");
   }
 
-  renderMarkdownBlock(block, t, mono, chatFont, fontSize) {
+  renderMarkdownBlock(block, t, mono, chatFont, fontSize, fonts = null) {
+    const p = resolveEditorialPalette(t);
+    const f = fonts || resolveEditorialFonts(settings?.());
     const applyFont = (el) => (chatFont ? el.font_family(chatFont) : el);
 
     if (block.kind === "heading") {
-      const sz = block.level === 1 ? fontSize + 4 : block.level === 2 ? fontSize + 2.5 : fontSize + 1;
-      return applyFont(
-        div()
-          .w_full()
-          .pt(4)
-          .text_size(sz)
-          .font_semibold()
-          .text_color(t.foreground)
-          .child(cleanInlineMarkdown(block.text)),
-      );
+      const sz = block.level === 1 ? fontSize + 5 : block.level === 2 ? fontSize + 3 : fontSize + 1;
+      return div()
+        .w_full()
+        .pt(6)
+        .font_family(block.level <= 2 ? f.serif : (chatFont || f.sans))
+        .text_size(sz)
+        .when(block.level > 2, (el) => el.font_semibold())
+        .text_color(p.inkPrimary)
+        .child(cleanInlineMarkdown(block.text));
     }
 
     if (block.kind === "code") {
-      const codeFont = chatFont || mono;
+      const codeFont = f.mono || mono;
       return v_flex()
         .w_full()
-        .rounded(8)
-        .bg(t.raised || t.chrome || t.background)
+        .rounded(10)
+        .bg(p.surface)
         .border_1()
-        .border_color(t.border)
+        .border_color(p.borderHairline)
         .overflow_hidden()
         .when(Boolean(block.lang), (el) =>
           el.child(
             div()
-              .px(10)
-              .py(3)
-              .bg(t.chrome || t.background)
+              .px(12)
+              .py(4)
+              .bg(p.elevated)
               .border_b(1)
-              .border_color(t.border)
+              .border_color(p.borderHairline)
               .font_family(codeFont)
-              .text_size(Math.max(10, fontSize - 2))
-              .text_color(t.dim || t.muted)
+              .text_size(Math.max(10, fontSize - 2.5))
+              .text_color(p.inkMuted)
               .child(block.lang),
           ),
         )
         .child(
           div()
-            .px(10)
-            .py(8)
+            .px(12)
+            .py(10)
             .font_family(codeFont)
-            .text_size(Math.max(11, fontSize - 1))
-            .text_color(t.foreground)
+            .text_size(Math.max(11, fontSize - 1.5))
+            .text_color(p.inkPrimary)
             .child(block.code || ""),
         );
     }
@@ -1225,12 +1747,12 @@ export default class AgentChat extends View {
       return applyFont(
         div()
           .w_full()
-          .pl(10)
-          .py(2)
+          .pl(12)
+          .py(3)
           .border_l(2)
-          .border_color(t.accent || t.border)
+          .border_color(p.accent)
           .text_size(fontSize)
-          .text_color(t.muted)
+          .text_color(p.inkSecondary)
           .child(cleanInlineMarkdown(block.text)),
       );
     }
@@ -1394,10 +1916,10 @@ export default class AgentChat extends View {
     });
     if (!activity) return null;
 
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
     const pad = this.columnPad();
-    const { chatFont, chatFontSize } = this.getLayoutSettings();
-    const accent = t.accent || t.working || t.foreground;
-    const dimDot = t.border || t.dim || t.muted;
+    const dimDot = p.borderStrong;
 
     return div()
       .w_full()
@@ -1409,22 +1931,22 @@ export default class AgentChat extends View {
         h_flex()
           .w_full()
           .h(34)
-          .px(12)
-          .gap(9)
+          .px(14)
+          .gap(10)
           .items_center()
-          .rounded(10)
-          .bg(t.raised || t.chrome || t.background)
+          .rounded(12)
+          .bg(withHexAlpha(p.surface, "dd"))
           .border_1()
-          .border_color(t.border)
-          .when(Boolean(chatFont), (el) => el.font_family(chatFont))
-          .child(svg(ICON.spinner).size(14).flex_none().text_color(accent).spin(900))
+          .border_color(p.accentBorder)
+          .child(this.renderBreathingDot(p.accent, 16))
           .child(
             div()
               .flex_1()
               .min_w(0)
               .truncate()
-              .text_size(Math.max(11.5, chatFontSize - 1))
-              .text_color(t.foreground)
+              .font_family(fonts.mono)
+              .text_size(11.5)
+              .text_color(p.accent)
               .child(activity.label),
           )
           .child(
@@ -1432,16 +1954,17 @@ export default class AgentChat extends View {
               .gap(4)
               .items_center()
               .flex_none()
-              .child(div().w(5).h(5).rounded_full().bg(this.workingPulse === 0 ? accent : dimDot))
-              .child(div().w(5).h(5).rounded_full().bg(this.workingPulse === 1 ? accent : dimDot))
-              .child(div().w(5).h(5).rounded_full().bg(this.workingPulse === 2 ? accent : dimDot)),
+              .child(div().w(5).h(5).rounded_full().bg(this.workingPulse === 0 ? p.accent : dimDot))
+              .child(div().w(5).h(5).rounded_full().bg(this.workingPulse === 1 ? p.accent : dimDot))
+              .child(div().w(5).h(5).rounded_full().bg(this.workingPulse === 2 ? p.accent : dimDot)),
           )
           .when(activity.elapsedSec > 0, (el) =>
             el.child(
               div()
                 .flex_none()
+                .font_family(fonts.mono)
                 .text_size(10.5)
-                .text_color(t.dim || t.muted)
+                .text_color(p.inkMuted)
                 .child(`${activity.elapsedSec}s`),
             ),
           ),
@@ -1561,57 +2084,596 @@ export default class AgentChat extends View {
       );
   }
 
+  async runCommandInTerminal(commandText, cx, { switchView = true } = {}) {
+    const { agent } = this.resolveCurrentContext();
+    if (!agent?.address || !commandText) return;
+    this.activeQuickMenu = null;
+    cx.notify();
+    try {
+      await hc(["send", "--force", "--json", agent.address, commandText]);
+    } catch (err) {
+      this.logger?.error?.("quick-cmd", err);
+    }
+    if (switchView) {
+      this.switchToTerminal(cx);
+    } else {
+      const forceLocate = /^\/(?:resume|clear|new)(?:\s|$)/i.test(commandText);
+      cx.timer.after(300, (c) => this.refreshTranscript(c, { forceLocate }));
+      cx.timer.after(1100, (c) => this.refreshTranscript(c, { forceLocate }));
+    }
+  }
+
+  async loadRecentSessionsForResume(agent, cx) {
+    if (!agent) return;
+    this.loadingSessions = true;
+    cx.notify();
+    const kind = detectAgentKind(agent);
+    const userHome = typeof home === "function" ? home() : "";
+    const out = [];
+    try {
+      if (kind === "agy" && userHome) {
+        const brainDir = `${userHome}/.gemini/antigravity-cli/brain`;
+        const entries = await fs.readdir(brainDir).catch(() => []);
+        const candidates = [];
+        for (const name of entries || []) {
+          if (!name || name.startsWith(".")) continue;
+          const tPath = `${brainDir}/${name}/.system_generated/logs/transcript.jsonl`;
+          try {
+            const st = await fs.stat(tPath);
+            if (st && st.size > 0) {
+              candidates.push({ id: name, path: tPath, mtimeMs: st.mtimeMs || 0 });
+            }
+          } catch {}
+        }
+        candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const cand of candidates.slice(0, 14)) {
+          if (out.length >= 8) break;
+          try {
+            const raw = await fs.readFile(cand.path, "utf8");
+            const title = extractFirstPromptFromTranscriptHead(raw.slice(0, 24000));
+            if (!title) continue;
+            out.push({
+              id: cand.id,
+              title,
+              mtimeMs: cand.mtimeMs,
+              isCurrent: Boolean(this.sessionPath && this.sessionPath.includes(cand.id)),
+            });
+          } catch {}
+        }
+      } else if (kind === "claude" && userHome) {
+        const encoded = encodeClaudeProjectDir(this.activeSpaceFolder || "");
+        const projDir = `${userHome}/.claude/projects/${encoded}`;
+        const entries = await fs.readdir(projDir).catch(() => []);
+        const candidates = [];
+        for (const name of entries || []) {
+          if (!name || !name.endsWith(".jsonl")) continue;
+          const tPath = `${projDir}/${name}`;
+          try {
+            const st = await fs.stat(tPath);
+            if (st && st.size > 0) {
+              candidates.push({ id: name.replace(/\.jsonl$/, ""), path: tPath, mtimeMs: st.mtimeMs || 0 });
+            }
+          } catch {}
+        }
+        candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const cand of candidates.slice(0, 10)) {
+          if (out.length >= 8) break;
+          try {
+            const raw = await fs.readFile(cand.path, "utf8");
+            const title = extractFirstPromptFromTranscriptHead(raw.slice(0, 24000)) || cand.id.slice(0, 12);
+            out.push({
+              id: cand.id,
+              title,
+              mtimeMs: cand.mtimeMs,
+              isCurrent: Boolean(this.sessionPath && this.sessionPath.includes(cand.id)),
+            });
+          } catch {}
+        }
+      }
+    } catch (err) {
+      this.logger?.error?.("load-sessions", err);
+    } finally {
+      this.recentSessions = out;
+      this.loadingSessions = false;
+      cx.notify();
+    }
+  }
+
+  async loadPlanModels(agent, cx, { force = false } = {}) {
+    const kind = detectAgentKind(agent);
+    if (kind !== "agy") return;
+    if (!force && this.planModels.length > 0 && Date.now() - this.planModelsFetchedAt < 60_000) {
+      return;
+    }
+    this.loadingModels = true;
+    cx.notify();
+    try {
+      const res = await exec("agy", ["models"], { timeout: 10000 });
+      const parsed = parseAgyModelsOutput(res?.stdout || "");
+      if (parsed.length > 0) {
+        this.planModels = parsed;
+        this.planModelsFetchedAt = Date.now();
+      }
+    } catch (err) {
+      this.logger?.error?.("load-plan-models", err);
+    } finally {
+      this.loadingModels = false;
+      cx.notify();
+    }
+  }
+
+  async loadAccountQuota(agent, cx) {
+    const kind = detectAgentKind(agent);
+    if (kind !== "agy") return;
+    this.loadingQuota = true;
+    cx.notify();
+    try {
+      const res = await exec("agy", ["usage"], { timeout: 10000 });
+      const parsed = parseAgyUsageOutput(res?.stdout || "");
+      if (parsed.length > 0) {
+        this.accountQuota = parsed;
+      }
+    } catch (err) {
+      this.logger?.error?.("load-account-quota", err);
+    } finally {
+      this.loadingQuota = false;
+      cx.notify();
+    }
+  }
+
+  toggleQuickMenu(menuName, agent, cx) {
+    if (menuName !== "model") return;
+    if (this.activeQuickMenu === "model") {
+      this.activeQuickMenu = null;
+      cx.notify();
+      return;
+    }
+    this.activeQuickMenu = "model";
+    this.slashOpen = false;
+    cx.notify();
+    cx.spawn((sCx) => this.loadPlanModels(agent, sCx));
+  }
+
+  renderQuickActionPopover(agent, t, mono, cx) {
+    const menu = this.activeQuickMenu;
+    if (!menu) return null;
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
+    const kind = detectAgentKind(agent);
+
+    const headerRow = (title, terminalCmd, terminalLabel) =>
+      h_flex()
+        .h(32)
+        .px(12)
+        .gap(8)
+        .items_center()
+        .justify_between()
+        .bg(p.surface)
+        .border_b(1)
+        .border_color(p.borderHairline)
+        .child(div().font_family(fonts.mono).text_size(10.5).text_color(p.inkSecondary).child(title))
+        .child(
+          h_flex()
+            .gap(6)
+            .items_center()
+            .child(
+              h_flex()
+                .id(`quick-open-term-${menu}`)
+                .h(22)
+                .px(8)
+                .gap(4)
+                .items_center()
+                .rounded_full()
+                .bg(p.elevated)
+                .border_1()
+                .border_color(p.borderHairline)
+                .cursor_pointer()
+                .hover((s) => s.bg(p.hover).border_color(p.accent))
+                .on_click((_e, clickCx) => this.runCommandInTerminal(terminalCmd, clickCx, { switchView: true }))
+                .child(svg(ICON.terminal).size(10.5).text_color(p.accent))
+                .child(div().font_family(fonts.mono).text_size(10).text_color(p.inkPrimary).child(terminalLabel))
+            )
+            .child(
+              h_flex()
+                .id(`quick-close-${menu}`)
+                .w(20)
+                .h(20)
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_color(p.inkMuted)
+                .hover((s) => s.bg(p.hover).text_color(p.inkPrimary))
+                .on_click((_e, clickCx) => {
+                  this.activeQuickMenu = null;
+                  clickCx.notify();
+                })
+                .child(svg(ICON.close).size(10))
+            )
+        );
+
+    if (menu === "model") {
+      const presets =
+        kind === "agy" && this.planModels.length > 0
+          ? this.planModels
+          : getModelPresetsForAgent(kind);
+      const currentModel = String(this.parserState?.usage?.model || "").toLowerCase();
+      return v_flex()
+        .w_full()
+        .rounded(12)
+        .bg(p.elevated)
+        .border_1()
+        .border_color(p.borderStrong)
+        .shadow_lg()
+        .overflow_hidden()
+        .child(
+          headerRow(
+            this.loadingModels
+              ? "MODEL · LOADING PLAN MODELS…"
+              : `MODELS (${presets.length})`,
+            "/model",
+            "Open /model",
+          ),
+        )
+        .child(
+          v_flex()
+            .max_h(320)
+            .overflow_y_scrollbar()
+            .p(6)
+            .gap(2)
+            .children(
+              presets.map((m) => {
+                const isActive =
+                  Boolean(currentModel) &&
+                  (currentModel === m.id.toLowerCase() || currentModel.includes(m.id.toLowerCase()));
+                return h_flex()
+                  .id(`quick-model-${m.id}`)
+                  .h(30)
+                  .px(10)
+                  .gap(8)
+                  .flex_none()
+                  .items_center()
+                  .justify_between()
+                  .rounded(8)
+                  .cursor_pointer()
+                  .bg(isActive ? p.accentSoft : p.elevated)
+                  .hover((s) => s.bg(p.hover))
+                  .on_click((_e, clickCx) =>
+                    this.runCommandInTerminal(`/model ${m.id}`, clickCx, { switchView: false })
+                  )
+                  .child(
+                    h_flex()
+                      .gap(8)
+                      .items_center()
+                      .min_w(0)
+                      .child(
+                        div()
+                          .font_family(fonts.sans)
+                          .text_size(12)
+                          .font_medium()
+                          .text_color(isActive ? p.accent : p.inkPrimary)
+                          .child(m.label)
+                      )
+                      .child(
+                        div()
+                          .font_family(fonts.mono)
+                          .text_size(10)
+                          .text_color(p.inkMuted)
+                          .truncate()
+                          .child(m.desc)
+                      )
+                  )
+                  .when(isActive, (el) =>
+                    el.child(div().font_family(fonts.mono).text_size(10).text_color(p.accent).child("Active"))
+                  );
+              })
+            )
+        );
+    }
+
+    if (menu === "usage") {
+      const stats = summarizeSessionUsage(this.parserState, this.groupedItems);
+      const usageCmd = kind === "claude" ? "/cost" : "/usage";
+      const quotaRows = this.accountQuota || [];
+      const metricCard = (label, value, accentVal = false) =>
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .px(10)
+          .py(8)
+          .gap(3)
+          .rounded(8)
+          .bg(p.surface)
+          .border_1()
+          .border_color(p.borderHairline)
+          .child(div().font_family(fonts.mono).text_size(9.5).text_color(p.inkMuted).child(label))
+          .child(
+            div()
+              .font_family(fonts.mono)
+              .text_size(13)
+              .font_semibold()
+              .text_color(accentVal ? p.accent : p.inkPrimary)
+              .truncate()
+              .child(value)
+          );
+
+      return v_flex()
+        .w_full()
+        .rounded(12)
+        .bg(p.elevated)
+        .border_1()
+        .border_color(p.borderStrong)
+        .shadow_lg()
+        .overflow_hidden()
+        .child(headerRow(this.loadingQuota ? "USAGE · FETCHING QUOTA…" : "USAGE & PLAN QUOTA", usageCmd, `Run ${usageCmd}`))
+        .child(
+          v_flex()
+            .p(10)
+            .gap(8)
+            .when(quotaRows.length > 0, (el) =>
+              el.child(
+                v_flex()
+                  .w_full()
+                  .gap(6)
+                  .pb(6)
+                  .border_b(1)
+                  .border_color(p.borderHairline)
+                  .children(
+                    quotaRows.map((q) =>
+                      v_flex()
+                        .w_full()
+                        .gap(4)
+                        .px(10)
+                        .py(7)
+                        .rounded(8)
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.borderHairline)
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .gap(8)
+                            .child(
+                              h_flex()
+                                .gap(6)
+                                .items_center()
+                                .min_w(0)
+                                .child(div().font_family(fonts.sans).text_size(11.5).font_medium().text_color(p.inkPrimary).child(q.group))
+                                .child(div().font_family(fonts.mono).text_size(10).text_color(p.inkMuted).truncate().child(q.window))
+                            )
+                            .child(
+                              h_flex()
+                                .gap(8)
+                                .items_center()
+                                .flex_none()
+                                .when(Boolean(q.resetAt), (r) =>
+                                  r.child(div().font_family(fonts.mono).text_size(9.5).text_color(p.inkMuted).child(`Resets ${q.resetAt}`))
+                                )
+                                .child(
+                                  div()
+                                    .font_family(fonts.mono)
+                                    .text_size(11)
+                                    .font_semibold()
+                                    .text_color(q.remainingPct <= 20 ? p.blocked : p.accent)
+                                    .child(`${q.remainingPct}%`)
+                                )
+                            )
+                        )
+                        .child(
+                          div()
+                            .w_full()
+                            .h(4)
+                            .rounded_full()
+                            .bg(p.elevated)
+                            .overflow_hidden()
+                            .child(
+                              div()
+                                .h_full()
+                                .w(Math.max(4, Math.round((q.remainingPct / 100) * 660)))
+                                .rounded_full()
+                                .bg(q.remainingPct <= 20 ? p.blocked : p.accent)
+                            )
+                        )
+                    )
+                  )
+              )
+            )
+            .child(
+              h_flex()
+                .w_full()
+                .gap(8)
+                .child(metricCard("TOTAL TOKENS", stats.totalTokens > 0 ? formatTokenCount(stats.totalTokens) : "—", true))
+                .child(metricCard("INPUT", stats.inputTokens > 0 ? formatTokenCount(stats.inputTokens) : "—"))
+                .child(metricCard("OUTPUT", stats.outputTokens > 0 ? formatTokenCount(stats.outputTokens) : "—"))
+            )
+            .child(
+              h_flex()
+                .w_full()
+                .gap(8)
+                .child(metricCard("MODEL", stats.model))
+                .child(metricCard("TURNS", String(stats.userTurns)))
+                .child(metricCard("TOOL CALLS", String(stats.toolCalls)))
+            )
+        );
+    }
+
+    if (menu === "resume") {
+      const list = this.recentSessions || [];
+      return v_flex()
+        .w_full()
+        .rounded(12)
+        .bg(p.elevated)
+        .border_1()
+        .border_color(p.borderStrong)
+        .shadow_lg()
+        .overflow_hidden()
+        .child(headerRow("RESUME SESSION", "/resume", "Open /resume"))
+        .child(
+          v_flex()
+            .p(6)
+            .gap(2)
+            .when(this.loadingSessions, (el) =>
+              el.child(div().px(10).py(10).font_family(fonts.mono).text_size(11).text_color(p.inkMuted).child("Loading recent sessions…"))
+            )
+            .when(!this.loadingSessions && list.length === 0, (el) =>
+              el.child(
+                div()
+                  .px(10)
+                  .py(10)
+                  .font_family(fonts.sans)
+                  .text_size(11.5)
+                  .text_color(p.inkMuted)
+                  .child("No local sessions found. Click Open /resume to browse in Terminal.")
+              )
+            )
+            .when(!this.loadingSessions && list.length > 0, (el) =>
+              el.children(
+                list.map((s) =>
+                  h_flex()
+                    .id(`quick-resume-${s.id}`)
+                    .h(32)
+                    .px(10)
+                    .gap(8)
+                    .items_center()
+                    .justify_between()
+                    .rounded(8)
+                    .cursor_pointer()
+                    .bg(s.isCurrent ? p.accentSoft : p.elevated)
+                    .hover((st) => st.bg(p.hover))
+                    .on_click((_e, clickCx) =>
+                      this.runCommandInTerminal(`/resume ${s.id}`, clickCx, { switchView: false })
+                    )
+                    .child(
+                      div()
+                        .flex_1()
+                        .min_w(0)
+                        .truncate()
+                        .font_family(fonts.sans)
+                        .text_size(12)
+                        .text_color(s.isCurrent ? p.accent : p.inkPrimary)
+                        .child(s.title)
+                    )
+                    .child(
+                      div()
+                        .flex_none()
+                        .font_family(fonts.mono)
+                        .text_size(10)
+                        .text_color(s.isCurrent ? p.accent : p.inkMuted)
+                        .child(s.isCurrent ? "Current" : formatRelativeAge(s.mtimeMs))
+                    )
+                )
+              )
+            )
+        );
+    }
+
+    return null;
+  }
+
   renderComposer(agent, pane, t, mono, cx) {
-    const val = (this.composer?.value?.() ?? "").trim();
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
+    const rawVal = this.composer?.value?.() ?? "";
+    const val = rawVal.trim();
     const attached = this.attachedFiles || [];
     const canSend = (val.length > 0 || attached.length > 0) && !this.sending;
     const isWorking = agent?.status === "working";
     const cwdLabel = basenameOf(pane?.cwd || this.activeSpaceFolder || "");
     const branchLabel = pane?.branch || "";
     const pad = this.columnPad();
-    const { chatFont } = this.getLayoutSettings();
+    const { chatFont, chatFontSize } = this.getLayoutSettings();
+    const bodyFont = chatFont || fonts.sans;
     const slashPopover = this.slashOpen ? this.renderSlashPopover(agent, t, mono, cx) : null;
+    const quickPopover = this.activeQuickMenu ? this.renderQuickActionPopover(agent, t, mono, cx) : null;
+    const usage = this.parserState?.usage;
+    const modelShort = usage?.model ? String(usage.model) : "Model";
+    const totalTok = (usage?.inputTokens || 0) + (usage?.outputTokens || 0);
+
+    const quickPill = (id, menuName, label) => {
+      const on = this.activeQuickMenu === menuName;
+      return h_flex()
+        .id(id)
+        .h(24)
+        .px(9)
+        .gap(4)
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(on ? p.accentBorder : p.borderHairline)
+        .bg(on ? p.accentSoft : p.surface)
+        .cursor_pointer()
+        .hover((s) => s.bg(on ? p.accentSoft : p.hover).border_color(on ? p.accent : p.borderStrong))
+        .on_click((_e, clickCx) => this.toggleQuickMenu(menuName, agent, clickCx))
+        .child(
+          div()
+            .font_family(fonts.mono)
+            .text_size(10.5)
+            .text_color(on ? p.accent : p.inkSecondary)
+            .truncate()
+            .max_w(160)
+            .child(label)
+        );
+    };
 
     return div()
       .w_full()
       .pl(pad)
       .pr(pad)
-      .py(10)
+      .pt(6)
+      .pb(16)
       .flex_none()
-      .border_t(1)
-      .border_color(t.border)
-      .bg(t.background)
+      .bg(p.canvas)
       .key_context(PASTE_CONTEXT)
       .on_action(PASTE_ACTION, (_e, actionCx) => {
         const clipText = actionCx.read_from_clipboard?.() ?? "";
         actionCx.spawn((spawnCx) => this.handleComposerPaste(spawnCx, clipText));
       })
-      .when(Boolean(chatFont), (el) => el.font_family(chatFont))
+      .font_family(bodyFont)
       .child(
         v_flex()
           .w_full()
           .gap(6)
+          .when(Boolean(quickPopover), (el) => el.child(quickPopover))
           .when(Boolean(slashPopover), (el) => el.child(slashPopover))
           .child(
             h_flex()
+              .px(8)
               .gap(8)
               .items_center()
-              .when(Boolean(cwdLabel), (el) =>
-                el.child(div().text_size(10.5).font_family(mono).text_color(t.dim || t.muted).child(cwdLabel))
+              .justify_between()
+              .child(
+                h_flex()
+                  .gap(8)
+                  .items_center()
+                  .min_w(0)
+                  .when(Boolean(cwdLabel), (el) =>
+                    el.child(div().text_size(10).font_family(fonts.mono).text_color(p.inkMuted).child(cwdLabel))
+                  )
+                  .when(Boolean(branchLabel), (el) =>
+                    el.child(div().text_size(10).font_family(fonts.mono).text_color(p.accent).child(`⎇ ${branchLabel}`))
+                  )
               )
-              .when(Boolean(branchLabel), (el) =>
-                el.child(div().text_size(10.5).font_family(mono).text_color(t.muted).child(`⎇ ${branchLabel}`))
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .flex_none()
+                  .child(quickPill("agent-quick-model", "model", `${modelShort} ▾`))
               )
           )
           .child(
             v_flex()
               .w_full()
-              .p(8)
+              .px(12)
+              .py(8)
               .gap(6)
-              .rounded(12)
-              .bg(t.raised || t.chrome || t.background)
+              .rounded(attached.length > 0 ? 18 : 26)
+              .bg(p.elevated)
               .border_1()
-              .border_color(t.border)
+              .border_color(p.borderStrong)
+              .shadow_md()
               .on_drop((e, dropCx) => this.addAttachedFiles(e?.paths, dropCx))
               .when(attached.length > 0, (el) =>
                 el.child(
@@ -1619,9 +2681,9 @@ export default class AgentChat extends View {
                     .w_full()
                     .gap(6)
                     .flex_wrap()
-                    .pb(4)
+                    .pb(6)
                     .border_b(1)
-                    .border_color(t.border)
+                    .border_color(p.borderHairline)
                     .children(
                       attached.map((filePath) =>
                         h_flex()
@@ -1630,18 +2692,19 @@ export default class AgentChat extends View {
                           .px(8)
                           .gap(5)
                           .items_center()
-                          .rounded(6)
-                          .bg(t.chrome || t.background)
+                          .rounded_full()
+                          .bg(p.surface)
                           .border_1()
-                          .border_color(t.border)
+                          .border_color(p.borderHairline)
                           .tooltip(filePath)
-                          .child(svg(ICON.file).size(11).flex_none().text_color(t.accent || t.muted))
+                          .child(svg(ICON.file).size(11).flex_none().text_color(p.accent))
                           .child(
                             div()
                               .max_w(180)
                               .truncate()
-                              .text_size(11)
-                              .text_color(t.foreground)
+                              .font_family(fonts.mono)
+                              .text_size(10.5)
+                              .text_color(p.inkPrimary)
                               .child(basenameOf(filePath) || filePath),
                           )
                           .child(
@@ -1650,10 +2713,10 @@ export default class AgentChat extends View {
                               .size(16)
                               .items_center()
                               .justify_center()
-                              .rounded(3)
+                              .rounded_full()
                               .cursor_pointer()
-                              .text_color(t.muted)
-                              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                              .text_color(p.inkMuted)
+                              .hover((s) => s.bg(p.hover).text_color(p.inkPrimary))
                               .on_click((_e, rmCx) => this.removeAttachedFile(filePath, rmCx))
                               .child(svg(ICON.close).size(9)),
                           ),
@@ -1664,7 +2727,7 @@ export default class AgentChat extends View {
               .child(
                 h_flex()
                   .w_full()
-                  .gap(8)
+                  .gap(10)
                   .items_center()
                   .on_key_down((e, cx) => {
                     if (e.key === "escape" && this.slashOpen) {
@@ -1675,18 +2738,18 @@ export default class AgentChat extends View {
                   .child(
                     h_flex()
                       .id("agent-chat-attach")
-                      .w(26)
-                      .h(26)
+                      .w(30)
+                      .h(30)
                       .flex_none()
                       .items_center()
                       .justify_center()
-                      .rounded(6)
+                      .rounded_full()
                       .cursor_pointer()
-                      .text_color(t.muted)
+                      .text_color(p.inkSecondary)
                       .tooltip("Attach files (or drag & drop files / paste image)")
-                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .hover((s) => s.bg(p.hover).text_color(p.accent))
                       .on_click((_e, pickCx) => pickCx.spawn((sCx) => this.pickFilesToAttach(sCx)))
-                      .child(svg(ICON.plus).size(13)),
+                      .child(svg(ICON.plus).size(14)),
                   )
                   .child(
                     div()
@@ -1696,22 +2759,23 @@ export default class AgentChat extends View {
                         Textarea.new(this.composer)
                           .w_full()
                           .min_w(0)
-                          .h(52)
-                          .when(Boolean(chatFont), (el) => el.font_family(chatFont))
-                          .text_size(this.getLayoutSettings().chatFontSize)
-                          .text_color(t.foreground)
+                          .font_family(bodyFont)
+                          .text_size(chatFontSize)
+                          .text_color(p.inkPrimary)
                       )
                   )
                   .child(
                     h_flex()
                       .id("agent-chat-send")
-                      .w(28)
-                      .h(28)
+                      .w(34)
+                      .h(34)
                       .flex_none()
                       .items_center()
                       .justify_center()
                       .rounded_full()
-                      .bg(canSend ? (t.accent || t.foreground) : isWorking ? (t.ansi1 || t.hover) : t.hover)
+                      .bg(canSend ? p.accent : isWorking ? p.error : p.surface)
+                      .border_1()
+                      .border_color(canSend ? p.accent : isWorking ? p.error : p.borderHairline)
                       .cursor_pointer()
                       .tooltip(canSend ? "Send message (Enter)" : isWorking ? "Interrupt agent (Ctrl+C)" : "Type a message")
                       .on_click((_e, cx) => {
@@ -1720,8 +2784,8 @@ export default class AgentChat extends View {
                       })
                       .child(
                         svg(canSend ? ICON.send : isWorking ? ICON.stop : ICON.send)
-                          .size(13)
-                          .text_color(canSend || isWorking ? t.background : t.dim || t.muted)
+                          .size(14)
+                          .text_color(canSend || isWorking ? p.accentForeground : p.inkMuted)
                       )
                   ),
               ),
@@ -1755,26 +2819,35 @@ export default class AgentChat extends View {
       }
 
       if (!agent) {
+        const p = resolveEditorialPalette(t);
+        const fonts = resolveEditorialFonts(settings?.());
         return v_flex()
           .size_full()
-          .items_center()
-          .justify_center()
-          .gap(8)
-          .bg(t.background)
-          .child(div().text_size(13).text_color(t.muted).child("No active AI agent in this tab."))
+          .bg(p.canvas)
           .child(
-            h_flex()
-              .id("agent-chat-empty-term")
-              .h(28)
-              .px(12)
-              .items_center()
-              .rounded(6)
-              .border_1()
-              .border_color(t.border)
-              .bg(t.raised || t.background)
-              .cursor_pointer()
-              .on_click((_e, cx) => this.switchToTerminal(cx))
-              .child(div().text_size(11.5).text_color(t.foreground).child("Show Terminal"))
+            renderEditorialEmptyState({
+              modName: "agent-chat",
+              title: "No active agent in this tab",
+              subtitle: "Start an AI agent or switch to the terminal view.",
+              tick: this.petTick,
+              state: "idle",
+              palette: p,
+              serifFont: fonts.serif,
+              sansFont: fonts.sans,
+              actionEl: h_flex()
+                .id("agent-chat-empty-term")
+                .h(30)
+                .px(14)
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(p.borderStrong)
+                .bg(p.elevated)
+                .cursor_pointer()
+                .hover((s) => s.bg(p.hover).border_color(p.accent))
+                .on_click((_e, cx) => this.switchToTerminal(cx))
+                .child(div().font_family(fonts.mono).text_size(11).text_color(p.inkPrimary).child("Show Terminal")),
+            })
           );
       }
 
@@ -1845,18 +2918,22 @@ export default class AgentChat extends View {
                 });
               }
             })
-            .when(this.visibleRows.length === 0, (el) =>
-              el.child(
-                v_flex()
-                  .flex_1()
-                  .size_full()
-                  .items_center()
-                  .justify_center()
-                  .gap(6)
-                  .child(div().text_size(13).text_color(t.muted).child(`${agentDisplayName(agent)} is ready`))
-                  .child(div().text_size(11.5).text_color(t.dim || t.muted).child("Send a message below or switch to Terminal anytime."))
-              )
-            )
+            .when(this.visibleRows.length === 0, (el) => {
+              const p = resolveEditorialPalette(t);
+              const fonts = resolveEditorialFonts(settings?.());
+              return el.child(
+                renderEditorialEmptyState({
+                  modName: "agent-chat",
+                  title: `${agentDisplayName(agent)} is ready`,
+                  subtitle: "Ask a follow-up question below or switch to Terminal anytime.",
+                  tick: this.petTick,
+                  state: agent?.status === "working" ? "thinking" : "idle",
+                  palette: p,
+                  serifFont: fonts.serif,
+                  sansFont: fonts.sans,
+                })
+              );
+            })
             .when(this.visibleRows.length > 0, (el) =>
               el
                 .child(

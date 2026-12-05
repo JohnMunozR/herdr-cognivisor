@@ -19,7 +19,7 @@ tags: [changes-review, git, session, unified-diff, multi-repo]
 - Expanded Markdown context gaps MUST preserve preceding Markdown syntax state across inserted context rows.
 
 ### Strict Session-Touched Repository Attribution & Unified Panel
-- `changes-review` MUST NOT render `#service-filter-bar` or `#microservice-review-bar` and MUST NOT filter the review list by `cognivisor.activeService`.
+- `changes-review` MUST NOT render `#service-filter-bar` or `#microservice-review-bar` and MUST NOT filter the review list by `foundry.activeService`.
 - All changed files from session-touched repositories MUST render in one unified `#changes-list`, distinguished by `[serviceName]` badges whenever more than one repository is touched.
 - A repository MUST only be included when it has session activity (`hasNewWorkingEdit`, `inPaneCwd`, `inSessionRepos`, or transcript-attributed `HEAD` movement) AND at least one visible file in its unified diff.
 - Unrelated closed tabs' baselines MUST NOT be inherited across a 12-hour window.

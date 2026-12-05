@@ -2,7 +2,7 @@
 
 ## Intent
 
-Developers inspecting source files in Herdr Cognivisor—across multi-microservice Java/Spring/Lombok, JavaScript/TypeScript/JSX/TSX, and Python repositories—need IDE-grade `Ctrl+Click` (and `Cmd+Click` on macOS) navigation directly from variables to their declarations and from function/method calls to their implementations.
+Developers inspecting source files in Herdr Foundry—across multi-microservice Java/Spring/Lombok, JavaScript/TypeScript/JSX/TSX, and Python repositories—need IDE-grade `Ctrl+Click` (and `Cmd+Click` on macOS) navigation directly from variables to their declarations and from function/method calls to their implementations.
 
 Today, the `#main` File Viewer renders files inside Herdr's native `Editor`/`EditorState`, which exposes neither `scroll_to_line` nor mouse/modifier/token callbacks (`gpui-kit.d.ts`), leaving `Ln <line>` as an inert header pill and preventing interactive code navigation. Furthermore, lexical syntax highlighting is duplicated across three mods (`files-search`, `changes-review`, `git-history`) and treats local identifiers as untokenized `"plain"` text.
 
@@ -24,20 +24,20 @@ This change introduces:
 2. **Interactive Windowed File Viewer & Search Everywhere Preview (`mods/files-search`):**
    - Windowed visual-row code viewer in `#main` with `on_scroll_wheel`, keyboard navigation, clickable vertical scroll track, `scrollToLine` centering + target line/token highlight, `on_modifiers_changed` + `on_hover` underline + `on_click` (`control || platform`), `←`/`→` history stack, `Copy` actions, and on-demand `Select Text` toggle (`EditorState` allocated only while toggled ON).
    - `Ctrl+Click` on navigable tokens inside Search Everywhere preview (`files-search-win`), opening/focusing the resolved declaration or implementation in `#main` while leaving plain row clicks unchanged.
-   - `mods/files-search/symbol-index.js`: Disk-cached symbol index under `${appHome()}/cognivisor/workspaces/<slug>-<fnv1a8>/symbols-index.json` with debounced `watchFolder` invalidation locally and bounded lock-free `rg` / `git grep` fallback via `exec(..., { on })` for remote SSH workspaces.
+   - `mods/files-search/symbol-index.js`: Disk-cached symbol index under `${appHome()}/foundry/workspaces/<slug>-<fnv1a8>/symbols-index.json` with debounced `watchFolder` invalidation locally and bounded lock-free `rg` / `git grep` fallback via `exec(..., { on })` for remote SSH workspaces.
 
 3. **Shared Bus & Spec Governance:**
-   - Extend `cognivisor.openFileTabs` with optional backwards-compatible navigation fields (`column`, `highlightSymbol`, `navSeq`).
+   - Extend `foundry.openFileTabs` with optional backwards-compatible navigation fields (`column`, `highlightSymbol`, `navSeq`).
    - Reconcile `goal-and-requirements.md` Non-Goals (explicitly distinguishing zero-daemon on-demand static navigation from embedded LSP editors), `architecture.md`, `shared/SPEC.md`, `mods/SPEC.md`, and `mods/files-search/SPEC.md`.
 
 ### Out of Scope
 
 - Embedding an external Language Server Protocol (LSP) client or spawning persistent background language server daemons.
-- Adding `Ctrl+Click` token handlers inside `changes-review` or `git-history` `v_virtual_list` diff views in this change (can be layered later via `cognivisor.openFileTabs` jump requests).
-- Modifying `layouts/cognivisor.json`, `keys.json`, or Herdr core shipped layouts (`main.json`, `terminals.json`, `win98.json`).
+- Adding `Ctrl+Click` token handlers inside `changes-review` or `git-history` `v_virtual_list` diff views in this change (can be layered later via `foundry.openFileTabs` jump requests).
+- Modifying `layouts/foundry.json`, `keys.json`, or Herdr core shipped layouts (`main.json`, `terminals.json`, `win98.json`).
 
 ## Impact Analysis
 
-- **Layouts & Keybindings:** Zero modifications to `layouts/cognivisor.json` or `keys.json`; global shortcuts and default Herdr layouts remain 100% backwards-compatible.
-- **Shared Bus Contracts:** `cognivisor.openFileTabs` gains optional `column`, `highlightSymbol`, and `navSeq` fields; existing readers (`cognivisor-tabs`, `files-search`) ignore unknown optional properties cleanly.
+- **Layouts & Keybindings:** Zero modifications to `layouts/foundry.json` or `keys.json`; global shortcuts and default Herdr layouts remain 100% backwards-compatible.
+- **Shared Bus Contracts:** `foundry.openFileTabs` gains optional `column`, `highlightSymbol`, and `navSeq` fields; existing readers (`foundry-tabs`, `files-search`) ignore unknown optional properties cleanly.
 - **Performance & Memory:** Windowed rendering builds GPUI elements strictly for visible sub-rows (~35–65 rows); `EditorState` is not allocated in default Navigate Mode; `v_virtual_list` restrictions are avoided cleanly; remote SSH workspaces resolve direct imports via `readTextFile(..., { on })` and cross-repo symbols via bounded `rg` / lock-free `git grep` without mass file downloads.

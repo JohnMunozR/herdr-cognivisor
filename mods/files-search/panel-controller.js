@@ -4,8 +4,13 @@ import { v_flex, h_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } fr
 import * as fsPromises from "fs/promises";
 import {
   spaces, panes, agents, hc, exec, watchFolder,
-  theme, window, openOverlay, shared, setShared,
+  theme, settings, window, openOverlay, shared, setShared,
 } from "herdr";
+import {
+  resolveEditorialPalette,
+  resolveEditorialFonts,
+  renderEditorialEmptyState,
+} from "./editorial-ui.js";
 import {
   INDEX_REBUILD_DEBOUNCE_MS,
   AGENT_PREWARM_DEBOUNCE_MS,
@@ -238,7 +243,7 @@ export class PanelController {
       this.refresh(cx, { gitOnly: true });
     }
 
-    const activeReq = shared("cognivisor.activeService");
+    const activeReq = shared("foundry.activeService");
     if (activeReq && activeReq.ts && activeReq.ts > (this.lastActiveServiceTs || 0)) {
       this.lastActiveServiceTs = activeReq.ts;
       const isWin = Boolean(this.context?.isWindows);
@@ -288,7 +293,7 @@ export class PanelController {
     if (isFilesVisible()) {
       const activeSpace = (spaces() || []).find(s => s.active) || null;
       const activeTab = (activeSpace?.tabs || []).find(t => t.active) || null;
-      const openFileTabs = asPlainObject(shared("cognivisor.openFileTabs"));
+      const openFileTabs = asPlainObject(shared("foundry.openFileTabs"));
       const activeViewerEntry = activeTab?.id ? openFileTabs[activeTab.id] : null;
       if (activeViewerEntry && activeViewerEntry.tabId !== this.lastSyncedViewerTabId) {
         this.lastSyncedViewerTabId = activeViewerEntry.tabId;
@@ -336,7 +341,7 @@ export class PanelController {
       }
     }
     this.lastActiveServiceTs = Date.now();
-    setShared("cognivisor.activeService", {
+    setShared("foundry.activeService", {
       workspaceRoot: this.root,
       serviceId: this.serviceFilter,
       ts: this.lastActiveServiceTs,
@@ -348,7 +353,7 @@ export class PanelController {
     this.serviceFilter = "all";
     this.markTreeDirty();
     this.lastActiveServiceTs = Date.now();
-    setShared("cognivisor.activeService", {
+    setShared("foundry.activeService", {
       workspaceRoot: this.root,
       serviceId: "all",
       ts: this.lastActiveServiceTs,
@@ -718,7 +723,7 @@ export class PanelController {
       ? Array.from(
           new Set([
             ...(tabFlowObj?.leadTerminal ? [tabFlowObj.leadTerminal] : []),
-            ...allPanesList.filter(p => p.tab === activeTabId && p.terminal && p.labels?.cognivisorRunner !== "true").map(p => p.terminal),
+            ...allPanesList.filter(p => p.tab === activeTabId && p.terminal && p.labels?.foundryRunner !== "true").map(p => p.terminal),
             ...(agents() || []).filter(a => a.tab === activeTabId).map(a => a.address),
           ])
         )
@@ -950,7 +955,7 @@ export class PanelController {
 
         const validStatusResults = [...primaryStatusResults, ...deferredStatusResults].filter(Boolean);
 
-        const prevBus = shared("cognivisor.services");
+        const prevBus = shared("foundry.services");
         const normBusRoot = prevBus?.workspaceRoot ? normPathStr(prevBus.workspaceRoot) : "";
         const prevByRoot = new Map();
         if (prevBus && normBusRoot === normCwd && Array.isArray(prevBus.services)) {
@@ -1230,7 +1235,7 @@ export class PanelController {
           const reposChanged = prevRepos.length !== sessionRepos.length || prevRepos.some((r, idx) => r !== sessionRepos[idx]);
 
           if (hadLegacyBaseline || prunedTabs || reposChanged || curFlow.sessionStartedAt !== sessionBaseline.startedAt) {
-            setShared("cognivisor.flows", {
+            setShared("foundry.flows", {
               ...latestFlows,
               [activeTabId]: {
                 ...curFlow,
@@ -1287,7 +1292,7 @@ export class PanelController {
         const busStale = !prevBus || !prevBus.ts || (Date.now() - prevBus.ts) >= 45000;
         if (servicesSig !== this.lastPublishedServicesSig || servicesSig !== busSig || busStale) {
           this.lastPublishedServicesSig = servicesSig;
-          setShared("cognivisor.services", {
+          setShared("foundry.services", {
             tabId: activeTabId || null,
             workspaceRoot: cwd,
             on: on || null,
@@ -1720,7 +1725,7 @@ export class PanelController {
     const becameVisible = visible && !this.wasVisible;
     this.wasVisible = visible;
 
-    const activeReq = shared("cognivisor.activeService");
+    const activeReq = shared("foundry.activeService");
     const hasActiveReq = Boolean(activeReq && activeReq.ts && activeReq.ts > (this.lastActiveServiceTs || 0));
     const selectReq = shared("files-search.select");
     const hasSelectReq = Boolean(selectReq && selectReq.ts && selectReq.ts > (this.lastSelectedTs || 0));
@@ -1735,13 +1740,13 @@ export class PanelController {
     const activeSpace = (spaces() || []).find(s => s.active) || null;
     const activeTab = (activeSpace?.tabs || []).find(t => t.active) || null;
     if (activeSpace?.id && activeTab?.id) {
-      const storedAgentTab = asPlainObject(shared("cognivisor.spaceAgentTabs"))[activeSpace.id];
+      const storedAgentTab = asPlainObject(shared("foundry.spaceAgentTabs"))[activeSpace.id];
       if (storedAgentTab !== activeTab.id) {
         const activeTabHasTerminal = (panes() || []).some(p => p.tab === activeTab.id && Boolean(p.terminal));
         needsAgentAnchorSync = activeTabHasTerminal;
       }
       if (visible) {
-        const openFileTabs = asPlainObject(shared("cognivisor.openFileTabs"));
+        const openFileTabs = asPlainObject(shared("foundry.openFileTabs"));
         const activeViewerEntry = openFileTabs[activeTab.id] || null;
         needsViewerSelectionSync = Boolean(
           (activeViewerEntry && activeViewerEntry.tabId !== this.lastSyncedViewerTabId) ||
@@ -1782,6 +1787,8 @@ export class PanelController {
       }
     }
 
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
     return v_flex()
       .id("files")
       .track_focus(this.panelHandle)
@@ -1789,10 +1796,11 @@ export class PanelController {
       .min_h(0)
       .rounded(0)
       .overflow_hidden()
-      .bg(t.chrome)
+      .bg(p.surface)
       .border_l(1)
-      .border_color(t.border)
-      .text_color(t.foreground)
+      .border_color(p.borderHairline)
+      .font_family(fonts.sans)
+      .text_color(p.inkPrimary)
       .text_size(12.5)
       .on_key_down((e, cx) => {
         // IntelliJ double Shift shortcut detection
@@ -1815,45 +1823,57 @@ export class PanelController {
       })
       .child(
         h_flex()
-          .h(34)
+          .h(44)
           .flex_none()
-          .pl(10)
-          .pr(8)
-          .gap(6)
+          .pl(14)
+          .pr(12)
+          .gap(8)
           .items_center()
+          .bg(p.canvas)
           .border_b(1)
-          .border_color(t.border)
-          .child(div().text_size(11.5).font_semibold().child("Files"))
-          .child(div().flex_1().min_w(0).truncate().text_right().text_size(11).text_color(t.dim).child(this.root?.split(/[\\/]/).filter(Boolean).pop() || this.root || ""))
+          .border_color(p.borderHairline)
+          .child(div().font_family(fonts.serif).text_size(17).text_color(p.inkPrimary).child("Files"))
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_right()
+              .font_family(fonts.mono)
+              .text_size(10.5)
+              .text_color(p.inkMuted)
+              .child(this.root?.split(/[\\/]/).filter(Boolean).pop() || this.root || "")
+          )
           .child(this.button("files-search-btn", svg("mods/files-search/search.svg").size(13), () => this.openSearchOverlay()))
       )
       // Compact horizontal scrollable service quick-filter bar (only when multiple repos or a session-modified sibling exist)
       .when(Boolean(this.services?.length > 1 || this.services?.some(s => s?.isSibling) || (this.serviceFilter && this.serviceFilter !== "all")), el =>
         el.child(
           h_flex()
-            .h(26)
-            .px(8)
-            .gap(4)
+            .h(30)
+            .px(10)
+            .gap(5)
             .items_center()
             .border_b(1)
-            .border_color(t.border)
-            .bg(t.chrome)
+            .border_color(p.borderHairline)
+            .bg(p.surface)
             .overflow_x_scroll()
             // Pill 'All'
             .child(
               h_flex()
                 .flex_none()
-                .px(7)
-                .py(1)
-                .rounded(4)
+                .px(8)
+                .py(2)
+                .rounded_full()
                 .cursor_pointer()
-                .text_size(10.5)
+                .font_family(fonts.mono)
+                .text_size(10)
                 .font_medium()
-                .when(this.serviceFilter === "all" || !this.serviceFilter, p =>
-                  p.bg(t.selected).text_color(t.foreground).border_1().border_color(t.border)
+                .when(this.serviceFilter === "all" || !this.serviceFilter, pill =>
+                  pill.bg(p.accentSoft).text_color(p.accent).border_1().border_color(p.accentBorder)
                 )
-                .when(this.serviceFilter !== "all" && Boolean(this.serviceFilter), p =>
-                  p.text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+                .when(this.serviceFilter !== "all" && Boolean(this.serviceFilter), pill =>
+                  pill.bg(p.elevated).text_color(p.inkSecondary).border_1().border_color(p.borderHairline).hover(s => s.bg(p.hover).text_color(p.inkPrimary))
                 )
                 .on_click((_e, cx) => this.resetServiceFilter(cx))
                 .child("All")
@@ -1866,31 +1886,32 @@ export class PanelController {
                 return h_flex()
                   .id(`svc-pill-${s.id}`)
                   .flex_none()
-                  .px(7)
-                  .py(1)
+                  .px(8)
+                  .py(2)
                   .gap(4)
                   .items_center()
-                  .rounded(4)
+                  .rounded_full()
                   .cursor_pointer()
-                  .text_size(10.5)
+                  .font_family(fonts.mono)
+                  .text_size(10)
                   .font_medium()
-                  .when(isSelected, p =>
-                    p.bg(t.selected).text_color(t.foreground).border_1().border_color(t.border)
+                  .when(isSelected, pill =>
+                    pill.bg(p.accentSoft).text_color(p.accent).border_1().border_color(p.accentBorder)
                   )
-                  .when(!isSelected, p =>
-                    p.text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+                  .when(!isSelected, pill =>
+                    pill.bg(p.elevated).text_color(p.inkSecondary).border_1().border_color(p.borderHairline).hover(st => st.bg(p.hover).text_color(p.inkPrimary))
                   )
                   .on_click((_e, cx) => this.selectService(s.id, cx))
                   .child(div().child(s.name))
-                  .when(count > 0, p =>
-                    p.child(
+                  .when(count > 0, pill =>
+                    pill.child(
                       div()
                         .px(4)
                         .py(0.5)
-                        .rounded(3)
-                        .bg(t.raised)
+                        .rounded_full()
+                        .bg(p.surface)
                         .text_size(9)
-                        .text_color(t.blocked)
+                        .text_color(p.accent)
                         .child(String(count))
                     )
                   );

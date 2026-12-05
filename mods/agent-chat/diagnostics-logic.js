@@ -486,13 +486,13 @@ export function buildDiagnosticReport({
 }
 
 /**
- * Format deterministic diagnostic report filename: cognivisor-report-YYYYMMDD-HHmmss.json
+ * Format deterministic diagnostic report filename: foundry-report-YYYYMMDD-HHmmss.json
  */
-export function formatReportFilename(dateInput = new Date(), prefix = "cognivisor-report") {
+export function formatReportFilename(dateInput = new Date(), prefix = "foundry-report") {
   const d = dateInput instanceof Date && Number.isFinite(dateInput.getTime()) ? dateInput : new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-  const cleanPrefix = String(prefix || "cognivisor-report").replace(/[^a-zA-Z0-9._-]+/g, "-") || "cognivisor-report";
+  const cleanPrefix = String(prefix || "foundry-report").replace(/[^a-zA-Z0-9._-]+/g, "-") || "foundry-report";
   return `${cleanPrefix}-${stamp}.json`;
 }
 
@@ -510,7 +510,7 @@ export function selectReportsToPrune(
   const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now();
 
   const jsonReports = fileEntries
-    .filter((f) => f && typeof f.name === "string" && (f.name.startsWith("cognivisor-report-") || f.name.startsWith("cognivisor-crash-")) && f.name.endsWith(".json"))
+    .filter((f) => f && typeof f.name === "string" && (f.name.startsWith("foundry-report-") || f.name.startsWith("foundry-crash-")) && f.name.endsWith(".json"))
     .slice()
     .sort((a, b) => {
       const mDiff = (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0);

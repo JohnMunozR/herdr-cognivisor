@@ -3,7 +3,7 @@
 ## Phase 1: Specs & Fractal Spec-Graph Contracts
 - [x] Create `openspec/changes/agent-chat-view/{proposal,design,tasks}.md`
 - [x] Create `mods/agent-chat/SPEC.md` (`submodule-mod-agent-chat`) with full YAML frontmatter and `[[id]]` links
-- [x] Update `layouts/SPEC.md`, `mods/SPEC.md`, `mods/cognivisor-tabs/SPEC.md`, `architecture.md`, and `AGENTS.md` to document `#main-stack`, `mods/agent-chat`, and `cognivisor.chatView`
+- [x] Update `layouts/SPEC.md`, `mods/SPEC.md`, `mods/foundry-tabs/SPEC.md`, `architecture.md`, and `AGENTS.md` to document `#main-stack`, `mods/agent-chat`, and `foundry.chatView`
 
 ## Phase 2: Pure Logic & Unit Tests (Phase 1 + Phase 2 Logic)
 - [x] Implement `mods/agent-chat/chat-logic.js` (auto-switch resolver `resolveMainStackTarget`, tool-call grouping, row-height estimation & cache keys, slash-command filtering, file-path extraction for Files/Review links)
@@ -26,9 +26,9 @@
   - Clickable file/diff badges on tool-call chips dispatching `files-search.select` / `changes-review.focus` and opening `#panel` when needed
 
 ## Phase 4: Layout, Tabs, Keybindings & Sync Integration
-- [x] Wrap `#main` in `#main-stack` (`main-terminal` + `main-chat`) in `layouts/cognivisor.json`
-- [x] Update `mods/cognivisor-tabs/{main.js,tab-logic.js}` to reconcile `#main-stack` automatically on tab/agent/pane changes and render the `Chat / Term` toggle button for single-pane agent tabs
-- [x] Add `tests/cognivisor-tabs-logic.test.mjs` regression cases for `#main-stack` auto-switch and viewer-tab precedence
+- [x] Wrap `#main` in `#main-stack` (`main-terminal` + `main-chat`) in `layouts/foundry.json`
+- [x] Update `mods/foundry-tabs/{main.js,tab-logic.js}` to reconcile `#main-stack` automatically on tab/agent/pane changes and render the `Chat / Term` toggle button for single-pane agent tabs
+- [x] Add `tests/foundry-tabs-logic.test.mjs` regression cases for `#main-stack` auto-switch and viewer-tab precedence
 - [x] Register `mods/agent-chat` in `scripts/sync-shared.mjs` (`SHARED_TARGETS`) and `install.sh` (`MODS` array + shared-file sync), then run `node scripts/sync-shared.mjs`
 
 ## Phase 5: Verification Gate
@@ -37,4 +37,4 @@
 - [x] `node scripts/sync-shared.mjs --check`
 - [x] `for f in mods/*/*.js shared/*.js; do node --check "$f" || exit 1; done`
 - [x] `bash -n install.sh`
-- [x] `node -e 'for (const p of ["package.json", "layouts/cognivisor.json", "keys.json"]) JSON.parse(require("fs").readFileSync(p, "utf8"))'`
+- [x] `node -e 'for (const p of ["package.json", "layouts/foundry.json", "keys.json"]) JSON.parse(require("fs").readFileSync(p, "utf8"))'`

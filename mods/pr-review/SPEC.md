@@ -6,7 +6,7 @@ title: PR Review Mod (mods/pr-review)
 parent: module-mods
 references: [module-layouts, module-shared]
 covers: [pr-branch-diff-viewer, zero-checkout-comparison, branch-dropdown-selectors, base-branch-auto-detection, per-file-review-checklist, inline-pr-review-notes, clipboard-markdown-export, lead-terminal-dispatch, markdown-rendered-preview]
-tags: [mod, git, pr-review, code-review, diff-viewer, cognivisor]
+tags: [mod, git, pr-review, code-review, diff-viewer, foundry]
 ---
 
 ## Responsibility
@@ -32,14 +32,14 @@ The `submodule-mod-pr-review` provides a single-repository Pull Request branch-v
   - Type definitions and compiler configuration: `gpui-kit.d.ts`, `jsconfig.json`.
 - **Public surface:**
   - Registered mod identifier: `pr-review` (docked panel when `props()?.role !== "viewer"`; full-pane PR Review tab when created with `props: { role: "viewer", spaceId, sourceTabId }`).
-  - Layout slot: `#panel-body` child `pr` in `layouts/cognivisor.json`; `#main` tab via `run("tab.new" | "tab.rename" | "tab.select")`.
+  - Layout slot: `#panel-body` child `pr` in `layouts/foundry.json`; `#main` tab via `run("tab.new" | "tab.rename" | "tab.select")`.
   - Host IPC: Outbound review notes dispatched through `hc(["send", "--json", agent.address, message])` or copied to clipboard via `cx.write_to_clipboard(markdown)`.
   - Shared state bus:
     - `pr-review.activeDiff`: `Record<spaceId, PrActiveDiffState>` coordinating the single reusable `#main` PR Review tab per Space.
     - `pr-review.selection`: `Record<spaceId, { repoRoot, baseRef, prRef, ts }>` remembering selected branches per Space.
     - `pr-review.reviewed`: `Record<pairKey, Record<filePath, { reviewed: true, fp, reviewedAt }>>` storing per-file approvals for `(repoRoot, baseRef, prRef)`.
     - `pr-review.notes`: `Record<pairKey, Array<PrReviewNote>>` synchronizing side-aware (`old` | `new`) inline notes between the PR Review tab and `#pr`.
-    - Reads and defers updates to `cognivisor.spaceAgentTabs` (`Record<spaceId, tabId>`) so switching to the non-terminal PR Review tab preserves lead-agent resolution.
+    - Reads and defers updates to `foundry.spaceAgentTabs` (`Record<spaceId, tabId>`) so switching to the non-terminal PR Review tab preserves lead-agent resolution.
 - **Allowed deps:**
   - `gpui-kit`: `View`, `div`, `svg`.
   - `gpui-base`: `v_flex`, `h_flex`, `InputState`, `Input`, `TextareaState`, `Textarea`, `TextView` (via `markdown-view.js`), `Scrollbar`, `ScrollHandle`.

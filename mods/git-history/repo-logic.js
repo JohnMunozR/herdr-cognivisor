@@ -131,8 +131,8 @@ export function parseBranchesOutput(stdout) {
   return branches;
 }
 
-export function mergeDiscoveredWithServices(discoveredRoots, cognivisorServices, spaceId = undefined) {
-  let bus = cognivisorServices;
+export function mergeDiscoveredWithServices(discoveredRoots, foundryServices, spaceId = undefined) {
+  let bus = foundryServices;
   if (
     spaceId &&
     bus &&

@@ -5,7 +5,7 @@
 `mods/agent-chat` provides a native GPUI chat view hosted inside `#main-stack` alongside `#main-terminal` (`[[module-layouts]]`). All session discovery, incremental JSONL parsing, tool-call grouping, card parsing, and layout math live in zero-UI pure JS modules so `node --test` verifies them deterministically without mocking GPUI widgets.
 
 ```text
-layouts/cognivisor.json
+layouts/foundry.json
 └── #work-body (row)
     ├── #main-stack (stack, active: "main-terminal" | "main-chat")
     │   ├── #main-terminal (block -> { tab: "active", pane: ... })
@@ -17,7 +17,7 @@ layouts/cognivisor.json
 
 ## 1. Auto-Switch & Override State Machine
 
-Auto-switching is evaluated deterministically by pure helper `resolveMainStackTarget({ activeTab, panes, agents, chatViewOverrides })` (shared logic in `mods/cognivisor-tabs/tab-logic.js` and/or `mods/agent-chat/chat-logic.js`):
+Auto-switching is evaluated deterministically by pure helper `resolveMainStackTarget({ activeTab, panes, agents, chatViewOverrides })` (shared logic in `mods/foundry-tabs/tab-logic.js` and/or `mods/agent-chat/chat-logic.js`):
 
 1. If `!activeTab` → `"main-terminal"`.
 2. If `classifyViewerTab(activeTab, panes)` is non-null (`files-search`, `changes-review`, `pr-review`, `git-history`) → `"main-terminal"`.
@@ -30,7 +30,7 @@ Auto-switching is evaluated deterministically by pure helper `resolveMainStackTa
 **Reconciliation & Pure Render Invariant:**
 - Never call `run("layout.select", ...)` or `setShared(...)` synchronously inside `render()`.
 - Detect target changes during `render()` against `this.lastStackTarget` and schedule `cx.timer.after(0, () => run("layout.select", { stack: "main-stack", child: nextTarget }))`.
-- Toggle button in `#tabs` (and `ctrl-\`` shortcut) flips `cognivisor.chatView[tabId].mode` between `"terminal"` and `"chat"` (defaulting `"auto"` → `"terminal"` on first click so the user immediately sees the raw terminal).
+- Toggle button in `#tabs` (and `ctrl-\`` shortcut) flips `foundry.chatView[tabId].mode` between `"terminal"` and `"chat"` (defaulting `"auto"` → `"terminal"` on first click so the user immediately sees the raw terminal).
 
 ---
 
@@ -92,7 +92,7 @@ type ToolCallItem = {
   - `type === "GENERIC"`: pair tool result to its open call slot by `step_index` (supporting out-of-order lines via an `earlyResults` map).
 - **Consecutive Tool-Call Grouping (`chat-logic.js`):**
   - Adjacent tool calls between text turns fold into a single `tool_group` row rendered as compact chips (e.g., `Read 3 files ▾`, `Ran 2 commands ▾`, `Edited 1 file ▾`).
-  - Clicking a chip toggles expansion in `expandedTools` (`Set<string>`) to inspect input/output; clicking a `filePath` badge dispatches `files-search.select` or `changes-review.focus` (for `edit` calls) so the developer jumps straight to the file or diff in Cognivisor's right panel.
+  - Clicking a chip toggles expansion in `expandedTools` (`Set<string>`) to inspect input/output; clicking a `filePath` badge dispatches `files-search.select` or `changes-review.focus` (for `edit` calls) so the developer jumps straight to the file or diff in Foundry's right panel.
 
 ---
 
@@ -141,7 +141,7 @@ v_flex().size_full().bg(t.background)           // Short-circuits completely whe
 
 | Bus Key | Producer | Consumer | Payload Format |
 |---|---|---|---|
-| `cognivisor.chatView` | `cognivisor-tabs`, `agent-chat` | `cognivisor-tabs`, `agent-chat` | `Record<tabId, { mode: "auto" \| "chat" \| "terminal", updatedAt: number }>` |
+| `foundry.chatView` | `foundry-tabs`, `agent-chat` | `foundry-tabs`, `agent-chat` | `Record<tabId, { mode: "auto" \| "chat" \| "terminal", updatedAt: number }>` |
 | `files-search.select` *(existing)* | `agent-chat` (on file-chip click) | `files-search` | `{ root: string, path: string, line: number \| null, ts: number }` |
 | `changes-review.focus` *(existing)* | `agent-chat` (on edit-chip click) | `changes-review` | `{ path: string, line?: number }` |
 

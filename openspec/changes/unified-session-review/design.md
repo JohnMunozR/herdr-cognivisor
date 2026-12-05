@@ -56,8 +56,8 @@ const READ_GIT_FLAGS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c
 - `evaluateRepoSessionActivity` marks a repo active only when `hasNewWorkingEdit || inPaneCwd || inSessionRepos || (headMoved && repoMatchesTranscript)`. `touched = sessionActivity && displayFiles.length > 0`.
 
 ### Bus & Disk Persistence
-- Disk session baseline (`${appHome()}/cognivisor/sessions/tabs/<safeTabId>.json`) schema v1 extends cleanly with optional `rev: number` and per-repo `{ startHead?: string, startBranch?: string, dirtyFiles: Record<relPath, { status, sig }> }`.
-- `cognivisor.flows[tabId].baselineRev` (monotonic integer) allows both `changes-review` and `files-search` to invalidate their in-memory `SESSION_BASELINE_CACHE` whenever the sibling mod resets or updates the disk baseline.
+- Disk session baseline (`${appHome()}/foundry/sessions/tabs/<safeTabId>.json`) schema v1 extends cleanly with optional `rev: number` and per-repo `{ startHead?: string, startBranch?: string, dirtyFiles: Record<relPath, { status, sig }> }`.
+- `foundry.flows[tabId].baselineRev` (monotonic integer) allows both `changes-review` and `files-search` to invalidate their in-memory `SESSION_BASELINE_CACHE` whenever the sibling mod resets or updates the disk baseline.
 - `reviewedFiles` uses `session::<serviceId>::<path>` keys with fingerprint `${status}|${add}|${del}|${binary?1:0}|${baseHash}|${sig}` so `git commit` preserves `Approved ✓` while subsequent edits or base shifts invalidate it.
 
 ## 3. Concurrency, Watchers & Performance Safeguards

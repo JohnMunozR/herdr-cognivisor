@@ -3,7 +3,7 @@
 ## Phase 1: Specs & Contracts
 - [x] Create `openspec/changes/pr-review-mod/{proposal,design,tasks}.md`
 - [ ] Create `mods/pr-review/SPEC.md` (`submodule-mod-pr-review`)
-- [ ] Update `mods/SPEC.md`, `layouts/SPEC.md`, `mods/cognivisor-tabs/SPEC.md`, and `AGENTS.md`
+- [ ] Update `mods/SPEC.md`, `layouts/SPEC.md`, `mods/foundry-tabs/SPEC.md`, and `AGENTS.md`
 
 ## Phase 2: Pure Logic & Unit Tests
 - [ ] Implement `mods/pr-review/pr-logic.js` (branch parsing, base auto-detection, diff/numstat/hunk parsing, syntax/wrap layout helpers, context expansion, review checklist & fingerprints, inline notes & Markdown formatter, file-type icon resolution)
@@ -15,8 +15,8 @@
 
 ## Phase 4: Integration & Sync
 - [ ] Register `mods/pr-review/*` in `scripts/sync-shared.mjs` and run `node scripts/sync-shared.mjs`
-- [ ] Add `pr` block to `layouts/cognivisor.json`
-- [ ] Add `PR` panel toggle and `pr-review` viewer tab classification to `mods/cognivisor-tabs/{main.js,tab-logic.js,icons/pr.svg}` + update `tests/cognivisor-tabs-logic.test.mjs`
+- [ ] Add `pr` block to `layouts/foundry.json`
+- [ ] Add `PR` panel toggle and `pr-review` viewer tab classification to `mods/foundry-tabs/{main.js,tab-logic.js,icons/pr.svg}` + update `tests/foundry-tabs-logic.test.mjs`
 - [ ] Update `install.sh` (`MODS` array and shared-file sync conditionals)
 
 ## Phase 5: Verification
@@ -25,4 +25,4 @@
 - [ ] `node scripts/sync-shared.mjs --check`
 - [ ] `for f in mods/*/*.js shared/*.js; do node --check "$f" || exit 1; done`
 - [ ] `bash -n install.sh`
-- [ ] JSON structure integrity check on `package.json`, `layouts/cognivisor.json`, `keys.json`
+- [ ] JSON structure integrity check on `package.json`, `layouts/foundry.json`, `keys.json`

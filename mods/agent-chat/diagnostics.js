@@ -34,7 +34,7 @@ const AUTO_CRASH_EXPORT_THROTTLE_MS = 60_000;
 const SPAWN_STORM_WARN_THROTTLE_MS = 15_000;
 const WATCHER_HIGH_WARN_THROTTLE_MS = 30_000;
 const OOM_CORRELATION_WINDOW_MS = 30_000;
-const COGNIVISOR_VERSION = "1.0.0";
+const FOUNDRY_VERSION = "1.0.0";
 
 function safeAppHome(getAppHomeFn) {
   try {
@@ -72,10 +72,10 @@ function buildDefaultStateSnapshot(sharedFn, spacesFn) {
   let panelsBus = null;
   let diagBus = null;
   try {
-    servicesBus = getShared("cognivisor.services");
-    flowsBus = getShared("cognivisor.flows");
-    panelsBus = getShared("cognivisor.spacePanels");
-    diagBus = getShared("cognivisor.diagnostics");
+    servicesBus = getShared("foundry.services");
+    flowsBus = getShared("foundry.flows");
+    panelsBus = getShared("foundry.spacePanels");
+    diagBus = getShared("foundry.diagnostics");
   } catch {
     // non-fatal
   }
@@ -111,7 +111,7 @@ function buildDefaultStateSnapshot(sharedFn, spacesFn) {
           return "unknown";
         }
       })(),
-      cognivisorVersion: COGNIVISOR_VERSION,
+      foundryVersion: FOUNDRY_VERSION,
       activeSpaceId: activeSpace?.id || null,
       activeTabId: activeTab?.id || null,
       workspaceRoot: servicesBus?.workspaceRoot || activeSpace?.folder || null,
@@ -184,7 +184,7 @@ export function createModLogger(modName, opts = {}) {
   function getLogsDir() {
     const home = safeAppHome(getAppHomeFn);
     if (!home) return "";
-    return join(home, "cognivisor", "logs");
+    return join(home, "foundry", "logs");
   }
 
   function getModLogPath() {
@@ -280,7 +280,7 @@ export function createModLogger(modName, opts = {}) {
       exportReport({
         trigger: "auto-crash",
         silent: true,
-        filenamePrefix: "cognivisor-crash",
+        filenamePrefix: "foundry-crash",
         extraState: { perf: getPerfStats(), crashEvent: event, probableOom },
       }).catch(() => {});
     };
@@ -381,8 +381,8 @@ export function createModLogger(modName, opts = {}) {
 
   function publishErrorBadge(event, errSummary) {
     try {
-      const prev = readPlainObj(sharedFn("cognivisor.diagnostics"));
-      setSharedFn("cognivisor.diagnostics", {
+      const prev = readPlainObj(sharedFn("foundry.diagnostics"));
+      setSharedFn("foundry.diagnostics", {
         ...prev,
         errorCount: (Number(prev.errorCount) || 0) + 1,
         lastErrorAt: Date.now(),
@@ -505,7 +505,7 @@ export function createModLogger(modName, opts = {}) {
     }
   }
 
-  async function exportReport({ trigger = "manual", extraState = null, silent = false, filenamePrefix = "cognivisor-report" } = {}) {
+  async function exportReport({ trigger = "manual", extraState = null, silent = false, filenamePrefix = "foundry-report" } = {}) {
     await flushNow();
     const logsDir = getLogsDir();
     if (!logsDir) {
@@ -553,8 +553,8 @@ export function createModLogger(modName, opts = {}) {
 
     if (!silent) {
       try {
-        const prev = readPlainObj(sharedFn("cognivisor.diagnostics"));
-        setSharedFn("cognivisor.diagnostics", {
+        const prev = readPlainObj(sharedFn("foundry.diagnostics"));
+        setSharedFn("foundry.diagnostics", {
           ...prev,
           errorCount: 0,
           lastExportPath: reportPath,

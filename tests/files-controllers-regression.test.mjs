@@ -212,7 +212,7 @@ describe("files-search modular controller regressions", () => {
     state.spaces = [{ id: "sp-1", active: true, folder: "/tmp/ws", tabs: [{ id: "viewer-tab-1", active: true }] }];
     state.panes = [{ id: "p-1", tab: "viewer-tab-1", mod: "files-search" }];
     state.sharedData = {
-      "cognivisor.openFileTabs": {
+      "foundry.openFileTabs": {
         "viewer-tab-1": { tabId: "viewer-tab-1", root: "/tmp/ws", path: "src/app.js" },
       },
     };

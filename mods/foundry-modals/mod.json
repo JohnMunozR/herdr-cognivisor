@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "Foundry Modals",
+  "overlay": {
+    "kind": "popup",
+    "at": "top",
+    "offset": 48,
+    "width": 580,
+    "height": 420,
+    "frame": "none"
+  }
+}

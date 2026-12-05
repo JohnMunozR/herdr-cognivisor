@@ -12,7 +12,7 @@
 
 ## Phase 2 — GPUI Component & Runtime (`mods/changes-review/main.js`)
 - [x] 2.1 Remove commit selector dropdown (`#commit-selector-btn`, `#commit-dropdown-floating`, `viewMode`, `selectedCommit`, `dropdown.js` import)
-- [x] 2.2 Remove `#service-filter-bar`, `#microservice-review-bar`, `activeService`, and `cognivisor.activeService` sync; render unified `#changes-list` with `[serviceName]` badges
+- [x] 2.2 Remove `#service-filter-bar`, `#microservice-review-bar`, `activeService`, and `foundry.activeService` sync; render unified `#changes-list` with `[serviceName]` badges
 - [x] 2.3 Wire unified `collectServiceSessionSnapshot`, `evaluateRepoSessionActivity`, `baseHash` diff/Markdown loading, and `[vs <baseRef>]` viewer pill
 - [x] 2.4 Fix always-on candidate watchers, `pendingRefresh` retry queue, stable `location()`/`key()`, null `sessionTabId` bus guard, `!visible` short-circuit, `side`-aware comments, and dirty-only `Commit` drawer (`git add -- <dirtyPaths>`)
 

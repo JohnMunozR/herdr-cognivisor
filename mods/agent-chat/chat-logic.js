@@ -1,7 +1,7 @@
 // Pure logic for mods/agent-chat: auto-switch resolution, tool grouping, row-height estimation, slash commands, and file path extraction.
 // Zero gpui-kit, gpui-base, or herdr imports so Node --test exercises it directly.
 
-export const CHAT_VIEW_KEY = "cognivisor.chatView";
+export const CHAT_VIEW_KEY = "foundry.chatView";
 export const MAX_PREVIEW_CHARS = 4000;
 export const DEFAULT_INITIAL_WINDOW = 200;
 
@@ -58,10 +58,10 @@ export function truncatePreview(text, maxChars = MAX_PREVIEW_CHARS) {
 
 export function isRunnerAgent(agent, terminalsByAddr = null) {
   if (!agent) return true;
-  if (agent.labels?.cognivisorRunner === "true") return true;
+  if (agent.labels?.foundryRunner === "true") return true;
   if (terminalsByAddr && agent.address) {
     const term = terminalsByAddr.get(agent.address);
-    if (term?.labels?.cognivisorRunner === "true") return true;
+    if (term?.labels?.foundryRunner === "true") return true;
   }
   return false;
 }
@@ -311,36 +311,35 @@ export function groupChatItems(rawItems) {
 /**
  * Deterministic height estimator for v_virtual_list rows.
  */
-export function estimateChatRowHeight(item, contentWidth = 720, expandedIds = null) {
-  const width = Math.max(260, Math.min(760, Number(contentWidth) || 720));
-  const charsPerLine = Math.max(28, Math.floor((width - 48) / 8.2));
+export function estimateChatRowHeight(item, contentWidth = 720, expandedIds = null, fontSize = 14) {
+  const width = Math.max(260, Math.min(740, Number(contentWidth) || 720));
+  const fs = Math.max(11, Number(fontSize) || 14);
+  const charsPerLine = Math.max(32, Math.floor((width - 24) / (fs * 0.5)));
   const isExpanded = Boolean(expandedIds && item?.id && expandedIds.has(item.id));
 
-  if (!item) return 44;
+  if (!item) return 40;
 
   switch (item.kind) {
     case "user": {
-      const bubbleChars = Math.max(20, Math.floor(charsPerLine * 0.72));
-      const lines = countWrappedLines(item.text || "", bubbleChars);
-      return Math.max(48, 28 + lines * 22);
+      const titleSize = Math.max(20, Math.min(28, fs + 7));
+      const titleChars = Math.max(24, Math.floor((width - 20) / (titleSize * 0.46)));
+      const lines = countWrappedLines(item.text || "", titleChars);
+      return Math.max(78, 52 + lines * Math.round(titleSize * 1.35));
     }
     case "assistant": {
-      const md = String(item.markdown || "");
-      const lines = countMarkdownVisualLines(md, charsPerLine);
-      return Math.max(44, 24 + lines * 22);
+      return estimateAssistantMarkdownHeight(String(item.markdown || ""), width, fs);
     }
     case "thinking": {
-      if (!isExpanded) return 38;
+      if (!isExpanded) return 32;
       const lines = Math.min(28, countWrappedLines(item.text || "", charsPerLine));
-      return 48 + lines * 18;
+      return 44 + lines * 18;
     }
     case "tool_group": {
       const calls = Array.isArray(item.calls) ? item.calls : [];
       if (!isExpanded) {
-        const chipRows = Math.max(1, Math.ceil(calls.length / 3));
-        return 14 + chipRows * 34;
+        return calls.length > 0 ? 100 : 44;
       }
-      let h = 44;
+      let h = 106;
       for (const c of calls) {
         const inLines = Math.min(8, countWrappedLines(c.inputPreview || "", charsPerLine));
         const outLines = c.outputPreview
@@ -353,6 +352,17 @@ export function estimateChatRowHeight(item, contentWidth = 720, expandedIds = nu
     case "question": {
       const opts = Array.isArray(item.question?.options) ? item.question.options.length : 0;
       return 74 + opts * 28;
+    }
+    case "slash_output": {
+      const outLines = item.output
+        ? Math.min(48, String(item.output).split("\n").length)
+        : 1;
+      const optRows = item.isInteractiveMenu && Array.isArray(item.menuOptions) && item.menuOptions.length > 0
+        ? Math.ceil(item.menuOptions.length / 2) * 34 + 40
+        : item.isInteractiveMenu
+          ? 38
+          : 0;
+      return Math.max(82, 58 + outLines * 17 + optRows);
     }
     case "status":
     default:
@@ -369,27 +379,82 @@ function countWrappedLines(text, charsPerLine) {
   return Math.max(1, total);
 }
 
-function countMarkdownVisualLines(md, charsPerLine) {
-  const raw = String(md || "").split("\n");
-  let lines = 0;
-  let inFence = false;
-  for (const line of raw) {
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence;
-      lines += 1.2;
-      continue;
+function estimateAssistantMarkdownHeight(md, width, fontSize) {
+  const blocks = parseChatMarkdownBlocks(md);
+  const lineH = Math.round(fontSize * 1.48);
+  const charsPerLine = Math.max(36, Math.floor((width - 16) / (fontSize * 0.48)));
+  const monoChars = Math.max(32, Math.floor((width - 36) / Math.max(6.5, (fontSize - 1.5) * 0.6)));
+  // Answer header (28px Nodo Antena) + top/bottom padding + row py(5)*2
+  let h = 54;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (i > 0) h += 7; // v_flex().gap(7)
+    if (b.kind === "heading") {
+      const sz = b.level === 1 ? fontSize + 5 : b.level === 2 ? fontSize + 3 : fontSize + 1;
+      const hChars = Math.max(24, Math.floor((width - 16) / (sz * 0.5)));
+      const lines = countWrappedLines(cleanInlineMarkdown(b.text), hChars);
+      h += 6 + lines * Math.round(sz * 1.35);
+    } else if (b.kind === "code") {
+      const codeLines = countWrappedLines(b.code || "", monoChars);
+      h += (b.lang ? 24 : 0) + 20 + codeLines * Math.round((fontSize - 1.5) * 1.45);
+    } else if (b.kind === "list") {
+      for (let j = 0; j < (b.items || []).length; j += 1) {
+        const li = b.items[j];
+        if (j > 0) h += 3;
+        const liChars = Math.max(24, charsPerLine - 4 - (li.indent || 0) * 3);
+        const lines = countWrappedLines(cleanInlineMarkdown(li.text), liChars);
+        h += lines * lineH;
+      }
+    } else if (b.kind === "quote") {
+      const lines = countWrappedLines(cleanInlineMarkdown(b.text), Math.max(24, charsPerLine - 4));
+      h += 6 + lines * lineH;
+    } else if (b.kind === "hr") {
+      h += 9;
+    } else {
+      const lines = countWrappedLines(cleanInlineMarkdown(b.text || ""), charsPerLine);
+      h += lines * lineH;
     }
-    if (inFence) {
-      lines += Math.max(1, Math.ceil(line.length / Math.max(28, charsPerLine - 4)));
-      continue;
-    }
-    if (/^#{1,3}\s/.test(line)) {
-      lines += 1.5;
-      continue;
-    }
-    lines += Math.max(1, Math.ceil(line.length / charsPerLine));
   }
-  return Math.max(1, Math.ceil(lines));
+  return Math.max(68, Math.ceil(h + 8));
+}
+
+/**
+ * Compute dynamic composer Textarea height (1 to maxLines=3 visual lines),
+ * expanding upward smoothly up to 3 lines before internal scrolling kicks in.
+ */
+export function computeComposerHeight(text, contentWidth = 720, fontSize = 14, maxLines = 3) {
+  const width = Math.max(220, Math.min(740, Number(contentWidth) || 720) - 104);
+  const fs = Math.max(11, Number(fontSize) || 14);
+  const charsPerLine = Math.max(22, Math.floor(width / (fs * 0.52)));
+  const raw = String(text || "");
+  const visualLines = raw.length === 0 ? 1 : countWrappedLines(raw, charsPerLine);
+  const clampedLines = Math.max(1, Math.min(maxLines, visualLines));
+  const lineH = Math.round(fs * 1.5);
+  return 12 + clampedLines * lineH;
+}
+
+/**
+ * Compute smooth breathing circle dimensions (expand -> contract cycle)
+ * inside a fixed container box so there is zero layout shift.
+ */
+export function computeBreathingDotFrame(phase = 0, boxSize = 16) {
+  const p = Number.isFinite(phase) ? phase : 0;
+  const box = Math.max(10, Number(boxSize) || 16);
+  // Smooth cosine ease in [0, 1]
+  const t = 0.5 - 0.5 * Math.cos(p);
+  const coreMin = Math.max(4, Math.round(box * 0.30));
+  const coreMax = Math.max(coreMin + 2, Math.round(box * 0.62));
+  const coreSize = Math.round((coreMin + t * (coreMax - coreMin)) * 10) / 10;
+
+  const haloMin = Math.max(coreMin + 2, Math.round(box * 0.45));
+  const haloMax = box;
+  const haloSize = Math.round((haloMin + t * (haloMax - haloMin)) * 10) / 10;
+
+  const haloAlpha = Math.round((0.14 + t * 0.24) * 255)
+    .toString(16)
+    .padStart(2, "0");
+
+  return { box, coreSize, haloSize, haloAlpha };
 }
 
 export function filterSlashCommands(agentKind, query) {
@@ -629,6 +694,313 @@ export function parseClipboardFileUris(raw) {
       seen.add(filePath);
       out.push(filePath);
     }
+  }
+  return out;
+}
+
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+
+function stripAnsiLine(line) {
+  return String(line || "").replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "").trimEnd();
+}
+
+function trimBlankEdges(lines) {
+  let start = 0;
+  let end = lines.length;
+  while (start < end && !lines[start].trim()) start += 1;
+  while (end > start && !lines[end - 1].trim()) end -= 1;
+  return lines.slice(start, end);
+}
+
+/**
+ * Returns true if the message is a CLI slash command (e.g. "/help", "/status", "/model").
+ */
+export function isSlashCommandMessage(text) {
+  return /^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(String(text || "").trim());
+}
+
+/**
+ * Diff terminal screen snapshots before and after running a slash command so Agent Chat
+ * displays the exact local CLI output (and interactive TUI menus like /model, /resume, /status)
+ * that never get written to the JSONL transcript file.
+ */
+export function extractSlashCommandTerminalOutput(beforeLines = [], afterLines = [], command = "") {
+  const before = trimBlankEdges(
+    (Array.isArray(beforeLines) ? beforeLines : String(beforeLines || "").split("\n")).map(stripAnsiLine),
+  );
+  const after = trimBlankEdges(
+    (Array.isArray(afterLines) ? afterLines : String(afterLines || "").split("\n")).map(stripAnsiLine),
+  );
+
+  if (after.length === 0) {
+    return { output: "", lineCount: 0, isInteractiveMenu: false, menuOptions: [] };
+  }
+
+  // Strip common unchanged prefix lines between before & after snapshots
+  let prefix = 0;
+  const maxPrefix = Math.min(before.length, after.length);
+  while (prefix < maxPrefix && before[prefix] === after[prefix]) {
+    prefix += 1;
+  }
+
+  // If the entire screen was replaced (e.g., TUI modal/overlay or /clear), keep all after lines;
+  // otherwise keep the newly appended/changed suffix.
+  let diffLines = prefix > 0 && prefix < after.length ? after.slice(prefix) : after.slice();
+
+  // Also check if an anchor from the end of `before` shifted upward due to scrolling
+  if (prefix === 0 && before.length >= 3) {
+    const tailAnchor = before[before.length - 1];
+    const tailAnchor2 = before[before.length - 2];
+    for (let i = after.length - 1; i >= 1; i -= 1) {
+      if (after[i] === tailAnchor && after[i - 1] === tailAnchor2 && i < after.length - 1) {
+        diffLines = after.slice(i + 1);
+        break;
+      }
+    }
+  }
+
+  diffLines = trimBlankEdges(diffLines);
+
+  // Strip redundant echoed command line at very top if followed by actual output
+  const cmdTrim = String(command || "").trim();
+  if (cmdTrim && diffLines.length > 1) {
+    const firstClean = diffLines[0].replace(/^[❯›>$]\s*/, "").trim();
+    if (firstClean === cmdTrim) {
+      diffLines = trimBlankEdges(diffLines.slice(1));
+    }
+  }
+
+  // Drop bare trailing input prompt chrome if there is real content above it
+  while (
+    diffLines.length > 1 &&
+    (/^[❯›>$]\s*$/.test(diffLines[diffLines.length - 1].trim()) ||
+      /^[─━═\-]{6,}$/.test(diffLines[diffLines.length - 1].trim()))
+  ) {
+    diffLines.pop();
+  }
+  diffLines = trimBlankEdges(diffLines);
+
+  // Detect interactive TUI menu options (cursor ❯/› or numbered list + Esc/Enter hint)
+  const menuOptions = [];
+  let selectedIdx = -1;
+  let hasNavHint = false;
+  for (const line of diffLines) {
+    const trimmed = line.trim();
+    if (/(?:esc(?:ape)?\s+to\s+(?:cancel|close|exit)|enter\s+to\s+(?:select|confirm)|↑\/↓|use\s+arrow)/i.test(trimmed)) {
+      hasNavHint = true;
+      continue;
+    }
+    const numMatch = /^([❯›>*•]?)\s*(\d+)[.)]\s+(.+)$/.exec(trimmed);
+    if (numMatch) {
+      const selected = Boolean(numMatch[1] && /[❯›>*]/.test(numMatch[1]));
+      const idx = menuOptions.length;
+      if (selected) selectedIdx = idx;
+      menuOptions.push({
+        index: Number(numMatch[2]),
+        label: numMatch[3].trim(),
+        selected,
+      });
+      continue;
+    }
+    const cursorMatch = /^([❯›])\s+(.+)$/.exec(trimmed);
+    if (cursorMatch && cursorMatch[2].trim() !== cmdTrim) {
+      selectedIdx = menuOptions.length;
+      menuOptions.push({
+        index: menuOptions.length + 1,
+        label: cursorMatch[2].trim(),
+        selected: true,
+      });
+    }
+  }
+
+  const isInteractiveMenu = hasNavHint || (menuOptions.length >= 2 && selectedIdx >= 0);
+  if (isInteractiveMenu && menuOptions.length > 0) {
+    const baseSelected = selectedIdx >= 0 ? selectedIdx : 0;
+    for (let i = 0; i < menuOptions.length; i += 1) {
+      const delta = i - baseSelected;
+      const navKeys = [];
+      for (let step = 0; step < Math.abs(delta); step += 1) {
+        navKeys.push(delta > 0 ? "Down" : "Up");
+      }
+      navKeys.push("Enter");
+      menuOptions[i].submitKeys = navKeys;
+    }
+  }
+
+  const MAX_LINES = 48;
+  const capped = diffLines.length > MAX_LINES
+    ? [...diffLines.slice(0, MAX_LINES - 1), `… (${diffLines.length - (MAX_LINES - 1)} more lines — open Terminal for full output)`]
+    : diffLines;
+
+  return {
+    output: capped.join("\n"),
+    lineCount: capped.length,
+    isInteractiveMenu,
+    menuOptions: isInteractiveMenu ? menuOptions.slice(0, 8) : [],
+  };
+}
+
+export const AGENT_MODEL_PRESETS = Object.freeze({
+  claude: [
+    { id: "sonnet", label: "Claude Sonnet", desc: "Balanced speed & coding quality" },
+    { id: "opus", label: "Claude Opus", desc: "Deepest reasoning for complex tasks" },
+    { id: "haiku", label: "Claude Haiku", desc: "Fast & lightweight responses" },
+    { id: "default", label: "Default", desc: "Use Claude Code configured default" },
+  ],
+  agy: [
+    { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", desc: "Balanced reasoning & speed" },
+    { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", desc: "Deep reasoning & architecture" },
+    { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", desc: "Fast iteration & quick edits" },
+    { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", desc: "Anthropic Sonnet via Antigravity" },
+    { id: "claude-opus-4-6", label: "Claude Opus 4.6", desc: "Anthropic Opus via Antigravity" },
+  ],
+  other: [
+    { id: "default", label: "Default", desc: "Agent default model" },
+  ],
+});
+
+/**
+ * Return quick-select model presets for the active agent kind.
+ */
+export function getModelPresetsForAgent(kind) {
+  return AGENT_MODEL_PRESETS[kind] || AGENT_MODEL_PRESETS.other;
+}
+
+/**
+ * Compute live session usage telemetry for the Usage popover card.
+ */
+export function summarizeSessionUsage(parserState = null, groupedItems = []) {
+  const usage = parserState?.usage || {};
+  const inputTokens = Number(usage.inputTokens) || 0;
+  const outputTokens = Number(usage.outputTokens) || 0;
+  const totalTokens = inputTokens + outputTokens;
+  const model = String(usage.model || "").trim() || "Default";
+  const items = Array.isArray(groupedItems) ? groupedItems : [];
+  let userTurns = 0;
+  let assistantTurns = 0;
+  let toolCalls = 0;
+  for (const item of items) {
+    if (!item) continue;
+    if (item.kind === "user") userTurns += 1;
+    else if (item.kind === "assistant") assistantTurns += 1;
+    else if (item.kind === "tool_group") toolCalls += Array.isArray(item.calls) ? item.calls.length : 0;
+  }
+  return {
+    model,
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    userTurns,
+    assistantTurns,
+    toolCalls,
+  };
+}
+
+/**
+ * Extract the first human-readable prompt title from the head of a JSONL transcript.
+ */
+export function extractFirstPromptFromTranscriptHead(rawHead, maxChars = 72) {
+  const lines = String(rawHead || "").split(/\r?\n/);
+  for (const line of lines) {
+    const s = line.trim();
+    if (!s || s[0] !== "{") continue;
+    try {
+      const obj = JSON.parse(s);
+      // Claude Code user entry
+      if (obj.type === "user" && obj.message) {
+        const content = obj.message.content;
+        const text = typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content.map((b) => (typeof b === "string" ? b : b?.text || "")).join(" ")
+            : "";
+        const cleaned = text.replace(/\s+/g, " ").trim();
+        if (cleaned) {
+          return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars - 1)}…` : cleaned;
+        }
+      }
+      // Antigravity CLI transcript entry
+      const parts = obj.parts || obj.content?.parts || obj.message?.parts;
+      if (Array.isArray(parts)) {
+        for (const p of parts) {
+          const txt = typeof p?.text === "string" ? p.text : "";
+          const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(txt);
+          if (m && m[1]) {
+            const cleaned = m[1].replace(/\s+/g, " ").trim();
+            if (cleaned) {
+              return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars - 1)}…` : cleaned;
+            }
+          }
+        }
+      }
+    } catch {
+      // skip truncated line at head boundary
+    }
+  }
+  return "";
+}
+
+/**
+ * Format a compact relative age label (e.g. "2m ago", "3h ago", "2d ago").
+ */
+export function formatRelativeAge(mtimeMs, now = Date.now()) {
+  const ms = Number(mtimeMs) || 0;
+  if (ms <= 0 || now < ms) return "";
+  const sec = Math.floor((now - ms) / 1000);
+  if (sec < 60) return "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const days = Math.floor(hr / 24);
+  return `${days}d ago`;
+}
+
+/**
+ * Parse live `agy models` stdout (handling carriage-return spinner frames cleanly).
+ * Returns [{ id, label, desc }].
+ */
+export function parseAgyModelsOutput(raw) {
+  const text = String(raw || "").replace(ANSI_ESCAPE_RE, "");
+  const out = [];
+  const seen = new Set();
+  for (const rawLine of text.split("\n")) {
+    // Take only text after the last carriage return on the line (strips spinner frames)
+    const afterCr = rawLine.includes("\r") ? rawLine.slice(rawLine.lastIndexOf("\r") + 1) : rawLine;
+    const line = afterCr.trim();
+    if (!line || /^fetching\b/i.test(line) || /^available\b/i.test(line)) continue;
+    const m = /^([a-zA-Z0-9._:-]+)\s{2,}(.+)$/.exec(line);
+    if (!m) continue;
+    const id = m[1].trim();
+    const label = m[2].trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label, desc: id });
+  }
+  return out;
+}
+
+/**
+ * Parse live `agy usage` stdout into structured quota bars.
+ * Returns [{ group, window, remainingPct, resetAt }].
+ */
+export function parseAgyUsageOutput(raw) {
+  const text = String(raw || "").replace(ANSI_ESCAPE_RE, "");
+  const out = [];
+  for (const rawLine of text.split("\n")) {
+    const afterCr = rawLine.includes("\r") ? rawLine.slice(rawLine.lastIndexOf("\r") + 1) : rawLine;
+    const line = afterCr.trim();
+    if (!line || /^fetching\b/i.test(line) || /^quota:?$/i.test(line)) continue;
+    const m = /^(.+?)\s{2,}(.+?)\s{2,}(\d+)%(?:\s{2,}(.+))?$/.exec(line);
+    if (!m) continue;
+    const group = m[1].trim();
+    const windowLabel = m[2].trim();
+    const remainingPct = Math.max(0, Math.min(100, Number(m[3]) || 0));
+    const rawReset = (m[4] || "").trim();
+    const resetAt = rawReset && !rawReset.startsWith("1969-") && !rawReset.startsWith("1970-01-01")
+      ? rawReset
+      : "";
+    out.push({ group, window: windowLabel, remainingPct, resetAt });
   }
   return out;
 }

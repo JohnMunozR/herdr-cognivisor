@@ -406,11 +406,11 @@ describe("files-search search-logic", () => {
 
     // Windows drive and UNC paths normalize to forward slashes and resolve dot segments cleanly
     assert.equal(
-      resolveViewerFilePath("C:\\work\\cognivisor\\", "auth-service\\src\\..\\Main.java"),
-      "C:/work/cognivisor/auth-service/Main.java"
+      resolveViewerFilePath("C:\\work\\foundry\\", "auth-service\\src\\..\\Main.java"),
+      "C:/work/foundry/auth-service/Main.java"
     );
     assert.equal(
-      resolveViewerFilePath("C:/work/cognivisor", "D:\\elsewhere\\config.yml"),
+      resolveViewerFilePath("C:/work/foundry", "D:\\elsewhere\\config.yml"),
       "D:/elsewhere/config.yml"
     );
     assert.equal(
@@ -420,23 +420,23 @@ describe("files-search search-logic", () => {
   });
 
   test("buildFileViewerKey normalizes equivalent targets and respects case sensitivity", () => {
-    const k1 = buildFileViewerKey("/work/cognivisor", "auth-service/src/AuthController.java", false);
-    const k2 = buildFileViewerKey("/work/cognivisor/auth-service", "src/./AuthController.java", false);
-    const k3 = buildFileViewerKey("", "/work/cognivisor/auth-service/src/AuthController.java", false);
-    assert.equal(k1, "/work/cognivisor/auth-service/src/AuthController.java");
+    const k1 = buildFileViewerKey("/work/foundry", "auth-service/src/AuthController.java", false);
+    const k2 = buildFileViewerKey("/work/foundry/auth-service", "src/./AuthController.java", false);
+    const k3 = buildFileViewerKey("", "/work/foundry/auth-service/src/AuthController.java", false);
+    assert.equal(k1, "/work/foundry/auth-service/src/AuthController.java");
     assert.equal(k2, k1);
     assert.equal(k3, k1);
 
     // POSIX preserves case while Windows folds case for deduplication
     assert.notEqual(
-      buildFileViewerKey("/work/cognivisor", "src/Main.java", false),
-      buildFileViewerKey("/work/cognivisor", "src/main.java", false)
+      buildFileViewerKey("/work/foundry", "src/Main.java", false),
+      buildFileViewerKey("/work/foundry", "src/main.java", false)
     );
     assert.equal(
-      buildFileViewerKey("C:\\Work\\Cognivisor", "Src\\Main.Java", true),
-      buildFileViewerKey("C:/work/cognivisor", "src/main.java", true)
+      buildFileViewerKey("C:\\Work\\Foundry", "Src\\Main.Java", true),
+      buildFileViewerKey("C:/work/foundry", "src/main.java", true)
     );
-    assert.equal(buildFileViewerKey("/work/cognivisor", "   ", false), "");
+    assert.equal(buildFileViewerKey("/work/foundry", "   ", false), "");
   });
 
   test("formatFileTabTitle keeps concise basenames and disambiguates duplicate tab titles", () => {
@@ -509,23 +509,23 @@ describe("files-search search-logic", () => {
       "tab-space1-auth": {
         tabId: "tab-space1-auth",
         spaceId: "space-1",
-        root: "/workspace/cognivisor",
+        root: "/workspace/foundry",
         path: "auth-service/src/AuthController.java",
-        absPath: "/workspace/cognivisor/auth-service/src/AuthController.java",
+        absPath: "/workspace/foundry/auth-service/src/AuthController.java",
       },
       "tab-space2-auth": {
         tabId: "tab-space2-auth",
         spaceId: "space-2",
-        root: "/workspace/cognivisor",
+        root: "/workspace/foundry",
         path: "auth-service/src/AuthController.java",
-        absPath: "/workspace/cognivisor/auth-service/src/AuthController.java",
+        absPath: "/workspace/foundry/auth-service/src/AuthController.java",
       },
       "tab-win": {
         tabId: "tab-win",
         spaceId: "space-1",
-        root: "C:\\Work\\Cognivisor",
+        root: "C:\\Work\\Foundry",
         path: "gateway\\App.ts",
-        absPath: "C:/Work/Cognivisor/gateway/App.ts",
+        absPath: "C:/Work/Foundry/gateway/App.ts",
       },
     };
 
@@ -534,7 +534,7 @@ describe("files-search search-logic", () => {
       openTabs,
       ["tab-space1-auth", "tab-win"],
       ["tab-space1-auth", "tab-space2-auth", "tab-win"],
-      "/workspace/cognivisor/auth-service",
+      "/workspace/foundry/auth-service",
       "src/AuthController.java",
       false
     );
@@ -545,7 +545,7 @@ describe("files-search search-logic", () => {
       openTabs,
       ["tab-space3-term"],
       ["tab-space1-auth", "tab-space2-auth"],
-      "/workspace/cognivisor",
+      "/workspace/foundry",
       "auth-service/src/AuthController.java",
       false
     );
@@ -556,7 +556,7 @@ describe("files-search search-logic", () => {
       openTabs,
       ["tab-space1-auth"],
       ["tab-win"],
-      "/workspace/cognivisor",
+      "/workspace/foundry",
       "auth-service/src/AuthController.java",
       false
     );
@@ -567,7 +567,7 @@ describe("files-search search-logic", () => {
       openTabs,
       ["tab-space1-auth", "tab-win"],
       ["tab-space1-auth", "tab-win"],
-      "c:/work/cognivisor",
+      "c:/work/foundry",
       "GATEWAY/app.ts",
       true
     );

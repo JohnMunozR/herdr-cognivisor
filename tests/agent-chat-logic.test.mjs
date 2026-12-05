@@ -4,19 +4,29 @@ import assert from "node:assert/strict";
 import {
   resolveMainStackTarget,
   toggleTabChatMode,
+  computeBreathingDotFrame,
+  computeComposerHeight,
   describeWorkingActivity,
   detectAgentKind,
   groupChatItems,
   estimateChatRowHeight,
+  extractFirstPromptFromTranscriptHead,
+  extractSlashCommandTerminalOutput,
   filterSlashCommands,
   extractToolFilePath,
   formatMessageWithAttachments,
+  formatRelativeAge,
   formatTokenCount,
+  getModelPresetsForAgent,
+  isSlashCommandMessage,
   normalizeAttachedPaths,
+  parseAgyModelsOutput,
+  parseAgyUsageOutput,
   parseChatMarkdownBlocks,
   parseClipboardFileUris,
   removeAttachedPath,
   stripSubmitNewline,
+  summarizeSessionUsage,
 } from "../mods/agent-chat/chat-logic.js";
 
 import {
@@ -41,7 +51,7 @@ import {
   parseInstalledFontFamilies,
   filterFontFamilies,
   formatChatFontPillLabel,
-} from "../mods/cognivisor-modals/modals-logic.js";
+} from "../mods/foundry-modals/modals-logic.js";
 
 // ---------------------------------------------------------------------------
 // Auto-switch & override state machine
@@ -90,13 +100,13 @@ test("resolveMainStackTarget stays on main-terminal for shell, split, viewer, ru
     "main-terminal",
   );
 
-  // Cognivisor runner terminal excluded
+  // Foundry runner terminal excluded
   assert.equal(
     resolveMainStackTarget({
       activeTab: { id: "tb1", panes: 1 },
       panes: [{ tab: "tb1", terminal: "t9" }],
       agents: [{ address: "t9", tab: "tb1", app: "claude-code" }],
-      terminals: [{ address: "t9", labels: { cognivisorRunner: "true" } }],
+      terminals: [{ address: "t9", labels: { foundryRunner: "true" } }],
     }).target,
     "main-terminal",
   );
@@ -132,7 +142,7 @@ test("detectAgentKind identifies Claude Code, Antigravity, and generic agents", 
 // ---------------------------------------------------------------------------
 
 test("session-locator resolves Claude Code session via PID file and cwd fallback", async () => {
-  assert.equal(encodeClaudeProjectDir("/home/nmr/Projects/herdr-cognivisor"), "-home-nmr-Projects-herdr-cognivisor");
+  assert.equal(encodeClaudeProjectDir("/home/nmr/Projects/herdr-foundry"), "-home-nmr-Projects-herdr-foundry");
   assert.deepEqual(extractPidsFromHcGet({ pid: 100, foreground: { pid: 205 } }), [205, 100]);
 
   const parsed = parseClaudePidSession(JSON.stringify({ pid: 205, sessionId: "sess-abc", cwd: "/repo" }));
@@ -456,4 +466,122 @@ test("layout-settings font discovery, filtering, and normalization", () => {
     parseClipboardFileUris("copy\nfile:///home/nmr/my%20file.png\n# comment\nfile://localhost/tmp/a.txt\n"),
     ["/home/nmr/my file.png", "/tmp/a.txt"],
   );
+});
+
+test("slash command terminal output capture extracts new output and interactive TUI menus", () => {
+  assert.equal(isSlashCommandMessage("/status"), true);
+  assert.equal(isSlashCommandMessage("  /model sonnet"), true);
+  assert.equal(isSlashCommandMessage("hello /status"), false);
+
+  const before = ["Previous turn line 1", "Previous turn line 2", "❯ "];
+  const after = [
+    "Previous turn line 1",
+    "Previous turn line 2",
+    "❯ /status",
+    "\x1b[36mModel:\x1b[0m claude-opus-4",
+    "Context: 12% used",
+    "❯ ",
+  ];
+  const res = extractSlashCommandTerminalOutput(before, after, "/status");
+  assert.equal(res.isInteractiveMenu, false);
+  assert.equal(res.output, "Model: claude-opus-4\nContext: 12% used");
+  assert.equal(res.lineCount, 2);
+
+  const menuAfter = [
+    "Select model",
+    "❯ 1. Sonnet 4.5",
+    "  2. Opus 4.1",
+    "  3. Haiku 4",
+    "Enter to select · Esc to cancel",
+  ];
+  const menuRes = extractSlashCommandTerminalOutput(before, menuAfter, "/model");
+  assert.equal(menuRes.isInteractiveMenu, true);
+  assert.equal(menuRes.menuOptions.length, 3);
+  assert.equal(menuRes.menuOptions[0].selected, true);
+  assert.deepEqual(menuRes.menuOptions[0].submitKeys, ["Enter"]);
+  assert.deepEqual(menuRes.menuOptions[2].submitKeys, ["Down", "Down", "Enter"]);
+
+  const rowH = estimateChatRowHeight({
+    id: "slash-1",
+    kind: "slash_output",
+    command: "/model",
+    output: menuRes.output,
+    isInteractiveMenu: true,
+    menuOptions: menuRes.menuOptions,
+  });
+  assert.ok(rowH > 150);
+});
+
+test("model presets, usage summary, and resume transcript title extraction work cleanly", () => {
+  const agyModels = getModelPresetsForAgent("agy");
+  assert.ok(agyModels.some((m) => m.id === "gemini-4-neon-medium"));
+  const claudeModels = getModelPresetsForAgent("claude");
+  assert.ok(claudeModels.some((m) => m.id === "sonnet"));
+
+  const stats = summarizeSessionUsage(
+    { usage: { model: "gemini-4-neon-medium", inputTokens: 3200, outputTokens: 900 } },
+    [
+      { kind: "user", text: "Hi" },
+      { kind: "tool_group", calls: [{ id: "1" }, { id: "2" }] },
+      { kind: "assistant", markdown: "Hello" },
+    ],
+  );
+  assert.equal(stats.totalTokens, 4100);
+  assert.equal(stats.userTurns, 1);
+  assert.equal(stats.assistantTurns, 1);
+  assert.equal(stats.toolCalls, 2);
+
+  const claudeHead = JSON.stringify({ type: "user", message: { content: "Fix sidebar layout" } });
+  assert.equal(extractFirstPromptFromTranscriptHead(claudeHead), "Fix sidebar layout");
+
+  const agyHead = JSON.stringify({
+    parts: [{ text: "<USER_REQUEST>\nRedesign Foundry\n</USER_REQUEST>" }],
+  });
+  assert.equal(extractFirstPromptFromTranscriptHead(agyHead), "Redesign Foundry");
+
+  const now = 20_000_000;
+  assert.equal(formatRelativeAge(now - 30_000, now), "just now");
+  assert.equal(formatRelativeAge(now - 5 * 60_000, now), "5m ago");
+  assert.equal(formatRelativeAge(now - 3 * 3600_000, now), "3h ago");
+
+  const models = parseAgyModelsOutput(
+    "\r⠋ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)\nclaude-opus-5-5-high           Claude Opus 5.5 (High)\n",
+  );
+  assert.equal(models.length, 2);
+  assert.deepEqual(models[0], {
+    id: "gemini-4-neon-high",
+    label: "Gemini 4 Neon (High)",
+    desc: "gemini-4-neon-high",
+  });
+  assert.equal(models[1].id, "claude-opus-5-5-high");
+
+  const quotas = parseAgyUsageOutput(
+    "\r⠙ Fetching usage...\rQuota:\nGemini Models          Weekly Limit Remaining     59%   2026-12-08 10:10 -05\nClaude and GPT models  Weekly Limit Remaining     100%  1969-12-31 19:00 -05\n",
+  );
+  assert.equal(quotas.length, 2);
+  assert.equal(quotas[0].remainingPct, 59);
+  assert.equal(quotas[0].resetAt, "2026-12-08 10:10 -05");
+  assert.equal(quotas[1].remainingPct, 100);
+  assert.equal(quotas[1].resetAt, "");
+
+  // Composer grows cleanly 1 -> 2 -> 3 lines max and caps at 3 lines
+  const h1 = computeComposerHeight("hi", 720, 14, 3);
+  const h2 = computeComposerHeight("line1\nline2", 720, 14, 3);
+  const h3 = computeComposerHeight("line1\nline2\nline3", 720, 14, 3);
+  const h5 = computeComposerHeight("1\n2\n3\n4\n5", 720, 14, 3);
+  assert.ok(h2 > h1 && h3 > h2);
+  assert.equal(h5, h3);
+
+  // Blank lines in markdown do not inflate assistant row height into empty voids
+  const hCompact = estimateChatRowHeight({ id: "a1", kind: "assistant", markdown: "Para 1\nPara 2" }, 720, null, 14);
+  const hSpaced = estimateChatRowHeight({ id: "a2", kind: "assistant", markdown: "Para 1\n\n\n\nPara 2" }, 720, null, 14);
+  assert.ok(Math.abs(hSpaced - hCompact) <= 10);
+
+  // Breathing working dot expands at pi and contracts at 0/2pi cleanly
+  const minDot = computeBreathingDotFrame(0, 16);
+  const maxDot = computeBreathingDotFrame(Math.PI, 16);
+  assert.equal(minDot.box, 16);
+  assert.ok(maxDot.coreSize > minDot.coreSize);
+  assert.ok(maxDot.haloSize > minDot.haloSize);
+  assert.match(maxDot.haloAlpha, /^[0-9a-f]{2}$/);
 });

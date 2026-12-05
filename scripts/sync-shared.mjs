@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -122,10 +122,10 @@ const SHARED_TARGETS = [
       "mods/changes-review/diagnostics-logic.js",
       "mods/pr-review/diagnostics-logic.js",
       "mods/git-history/diagnostics-logic.js",
-      "mods/cognivisor-tabs/diagnostics-logic.js",
-      "mods/cognivisor-status/diagnostics-logic.js",
-      "mods/cognivisor-sidebar/diagnostics-logic.js",
-      "mods/cognivisor-modals/diagnostics-logic.js",
+      "mods/foundry-tabs/diagnostics-logic.js",
+      "mods/foundry-status/diagnostics-logic.js",
+      "mods/foundry-sidebar/diagnostics-logic.js",
+      "mods/foundry-modals/diagnostics-logic.js",
       "mods/agent-chat/diagnostics-logic.js",
     ],
   },
@@ -136,13 +136,61 @@ const SHARED_TARGETS = [
       "mods/changes-review/diagnostics.js",
       "mods/pr-review/diagnostics.js",
       "mods/git-history/diagnostics.js",
-      "mods/cognivisor-tabs/diagnostics.js",
-      "mods/cognivisor-status/diagnostics.js",
-      "mods/cognivisor-sidebar/diagnostics.js",
-      "mods/cognivisor-modals/diagnostics.js",
+      "mods/foundry-tabs/diagnostics.js",
+      "mods/foundry-status/diagnostics.js",
+      "mods/foundry-sidebar/diagnostics.js",
+      "mods/foundry-modals/diagnostics.js",
       "mods/agent-chat/diagnostics.js",
     ],
   },
+  {
+    source: "shared/editorial-ui-logic.js",
+    targets: [
+      "mods/files-search/editorial-ui-logic.js",
+      "mods/changes-review/editorial-ui-logic.js",
+      "mods/pr-review/editorial-ui-logic.js",
+      "mods/git-history/editorial-ui-logic.js",
+      "mods/foundry-tabs/editorial-ui-logic.js",
+      "mods/foundry-status/editorial-ui-logic.js",
+      "mods/foundry-sidebar/editorial-ui-logic.js",
+      "mods/foundry-modals/editorial-ui-logic.js",
+      "mods/agent-chat/editorial-ui-logic.js",
+    ],
+  },
+  {
+    source: "shared/editorial-ui.js",
+    targets: [
+      "mods/files-search/editorial-ui.js",
+      "mods/changes-review/editorial-ui.js",
+      "mods/pr-review/editorial-ui.js",
+      "mods/git-history/editorial-ui.js",
+      "mods/foundry-tabs/editorial-ui.js",
+      "mods/foundry-status/editorial-ui.js",
+      "mods/foundry-sidebar/editorial-ui.js",
+      "mods/foundry-modals/editorial-ui.js",
+      "mods/agent-chat/editorial-ui.js",
+    ],
+  },
+  ...[
+    "signal-pet-idle.svg",
+    "signal-pet-idle-float.svg",
+    "signal-pet-idle-blink.svg",
+    "signal-pet-thinking-1.svg",
+    "signal-pet-thinking-2.svg",
+    "signal-pet-thinking-3.svg",
+    "signal-pet-thinking-4.svg",
+  ].map((icon) => ({
+    source: `shared/icons/${icon}`,
+    targets: [
+      `mods/agent-chat/icons/${icon}`,
+      `mods/foundry-sidebar/icons/${icon}`,
+      `mods/foundry-status/icons/${icon}`,
+      `mods/files-search/icons/${icon}`,
+      `mods/changes-review/icons/${icon}`,
+      `mods/pr-review/icons/${icon}`,
+      `mods/git-history/icons/${icon}`,
+    ],
+  })),
 ];
 
 const checkOnly = process.argv.includes("--check");
@@ -161,6 +209,7 @@ for (const entry of SHARED_TARGETS) {
       console.error(`drift: ${relTarget} does not match ${entry.source}`);
       driftCount += 1;
     } else {
+      mkdirSync(dirname(destPath), { recursive: true });
       writeFileSync(destPath, srcContent, "utf8");
       console.log(`synced: ${entry.source} -> ${relTarget}`);
     }

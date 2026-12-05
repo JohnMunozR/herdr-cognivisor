@@ -1046,7 +1046,7 @@ export function selectVisibleSessionRepoRoots({
     }
   }
 
-  // 3. Session-modified repositories from `cognivisor.services.services` and `flow.sessionRepos`
+  // 3. Session-modified repositories from `foundry.services.services` and `flow.sessionRepos`
   for (const svc of Array.isArray(sessionServices) ? sessionServices : []) {
     addRoot(svc);
   }

@@ -30,6 +30,7 @@ import {
   window as herdrWindow,
   appHome,
 } from "herdr";
+import { resolveEditorialPalette, resolveEditorialFonts } from "./editorial-ui.js";
 import {
   LOG_FIELD_SEP,
   LOG_RECORD_SEP,
@@ -516,7 +517,7 @@ function getLocationContext() {
   const allPanes = panes() || [];
   const space = allSpaces.find((s) => s.active) || null;
   const f = focused();
-  const storedAgentTabs = readPlainObject(shared("cognivisor.spaceAgentTabs"));
+  const storedAgentTabs = readPlainObject(shared("foundry.spaceAgentTabs"));
   const sessionTabId = resolveSessionAgentTabId(space, allPanes, storedAgentTabs);
   const spaceTabs = new Set((space?.tabs ?? []).map((t) => t.id));
   const spacePanes = allPanes.filter((p) => spaceTabs.has(p.tab));
@@ -912,7 +913,7 @@ export default class GitHistory extends View {
     const vp = props() || this.viewerProps || {};
     const allSpaces = spaces() || [];
     const allPanes = panes() || [];
-    const storedAgentTabs = readPlainObject(shared("cognivisor.spaceAgentTabs"));
+    const storedAgentTabs = readPlainObject(shared("foundry.spaceAgentTabs"));
 
     if (this.isViewerMode()) {
       const targetSpaceId = vp.spaceId || null;
@@ -953,9 +954,9 @@ export default class GitHistory extends View {
     if (!activeTab?.id) return;
     const hasTerminal = allPanes.some((p) => p.tab === activeTab.id && Boolean(p.terminal));
     if (!hasTerminal) return;
-    const prev = readPlainObject(shared("cognivisor.spaceAgentTabs"));
+    const prev = readPlainObject(shared("foundry.spaceAgentTabs"));
     if (prev[activeSpace.id] === activeTab.id) return;
-    setShared("cognivisor.spaceAgentTabs", { ...prev, [activeSpace.id]: activeTab.id });
+    setShared("foundry.spaceAgentTabs", { ...prev, [activeSpace.id]: activeTab.id });
   }
 
   scheduleAgentTabSync(cx) {
@@ -985,7 +986,7 @@ export default class GitHistory extends View {
     if (this.sharedSyncTask || !cx?.timer || this.isViewerMode()) return;
     this.sharedSyncTask = cx.timer.after(0, (cx) => {
       this.sharedSyncTask = null;
-      const sharedActive = shared("cognivisor.activeService");
+      const sharedActive = shared("foundry.activeService");
       if (
         sharedActive &&
         normPathStr(sharedActive.workspaceRoot) === normPathStr(this.workspaceRoot) &&
@@ -1195,7 +1196,7 @@ export default class GitHistory extends View {
       )
     );
 
-    const bus = shared("cognivisor.services");
+    const bus = shared("foundry.services");
     const busSigVal = bus?.sig || (typeof bus?.ts === "number" ? String(bus.ts) : "");
     if (busSigVal) this.lastConsumedBusSig = busSigVal;
 
@@ -1219,7 +1220,7 @@ export default class GitHistory extends View {
 
         // Resolve per-tab worktree bindings (zero-git local inspection) so `#git-repo-dropdown`
         // shows ONLY the current repo (or active worktree) + repositories modified in this session.
-        const flowsMap = readPlainObject(shared("cognivisor.flows"));
+        const flowsMap = readPlainObject(shared("foundry.flows"));
         const activeFlow = activeTabId ? readPlainObject(flowsMap[activeTabId]) : {};
         const flowSessionRepos = Array.isArray(activeFlow.sessionRepos) ? activeFlow.sessionRepos : [];
         const linkedWorktreesByMain = new Map();
@@ -1250,7 +1251,7 @@ export default class GitHistory extends View {
           isWindows: this.isWindows,
         });
 
-        const freshBus = shared("cognivisor.services");
+        const freshBus = shared("foundry.services");
         const busMatchesWorkspace = Boolean(
           freshBus &&
           normCmpStr(freshBus.workspaceRoot, this.isWindows) === normCmpStr(loc.cwd, this.isWindows) &&
@@ -1295,7 +1296,7 @@ export default class GitHistory extends View {
 
         this.error = null;
         const selectedRepoState = readSelectedRepoEntry(loc.spaceId || "default");
-        const activeServiceState = shared("cognivisor.activeService");
+        const activeServiceState = shared("foundry.activeService");
         const picked =
           resolveSelectedRepo(mergedRepos, selectedRepoState, activeServiceState) ||
           mergedRepos[0];
@@ -1338,9 +1339,9 @@ export default class GitHistory extends View {
     const spaceId = this.getSessionContext().spaceId;
     writeSelectedRepoEntry(spaceId, repo.root);
 
-    // Only broadcast cognivisor.activeService when the selected repo is in cognivisor.services (so clean repos don't blank changes-review)
+    // Only broadcast foundry.activeService when the selected repo is in foundry.services (so clean repos don't blank changes-review)
     if (opts.syncActiveService !== false && this.workspaceRoot) {
-      const bus = shared("cognivisor.services");
+      const bus = shared("foundry.services");
       const busServices = Array.isArray(bus?.services) ? bus.services : [];
       const matchingSvc = busServices.find(
         (s) => normPathStr(s?.root) === normPathStr(repo.root) || (repo.id && s?.id === repo.id)
@@ -1348,7 +1349,7 @@ export default class GitHistory extends View {
       if (matchingSvc?.id) {
         const ts = Date.now();
         this.lastActiveServiceTs = ts;
-        setShared("cognivisor.activeService", {
+        setShared("foundry.activeService", {
           workspaceRoot: this.workspaceRoot,
           serviceId: matchingSvc.id,
           ts,
@@ -4075,7 +4076,7 @@ export default class GitHistory extends View {
 
   renderPanel(cx) {
     const visible = isGitPanelVisible();
-    const bus = shared("cognivisor.services");
+    const bus = shared("foundry.services");
     const busSig = bus?.sig || (typeof bus?.ts === "number" ? String(bus.ts) : "");
     const busChanged = Boolean(busSig && busSig !== this.lastConsumedBusSig);
     const becameVisible = visible && !this.wasVisible;
@@ -4101,13 +4102,13 @@ export default class GitHistory extends View {
     const curSpace = allSpaces.find((s) => s.active);
     const curTab = (curSpace?.tabs || []).find((t) => t.active);
     if (curSpace?.id && curTab?.id && allPanes.some((p) => p.tab === curTab.id && Boolean(p.terminal))) {
-      const storedAgentTabs = readPlainObject(shared("cognivisor.spaceAgentTabs"));
+      const storedAgentTabs = readPlainObject(shared("foundry.spaceAgentTabs"));
       if (storedAgentTabs[curSpace.id] !== curTab.id) {
         this.scheduleAgentTabSync(cx);
       }
     }
 
-    const sharedActive = shared("cognivisor.activeService");
+    const sharedActive = shared("foundry.activeService");
     const extServiceChanged = Boolean(
       sharedActive &&
       normPathStr(sharedActive.workspaceRoot) === normPathStr(this.workspaceRoot) &&
@@ -4162,6 +4163,8 @@ export default class GitHistory extends View {
     const activeRepo = this.selectedRepo;
     const branchDisplay = this.selectedBranch === "__all__" ? "All Branches" : this.selectedBranch;
 
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
     return v_flex()
       .id("git-history")
       .size_full()
@@ -4169,10 +4172,11 @@ export default class GitHistory extends View {
       .rounded(0)
       .overflow_hidden()
       .relative()
-      .bg(t.chrome)
+      .bg(p.surface)
       .border_l(1)
-      .border_color(t.border)
-      .text_color(t.foreground)
+      .border_color(p.borderHairline)
+      .font_family(fonts.sans)
+      .text_color(p.inkPrimary)
       .text_size(12.5)
       .track_focus(this.handle)
       .on_size_change((size, cx) => {
@@ -4196,22 +4200,23 @@ export default class GitHistory extends View {
       .child(
         h_flex()
           .id("git-header")
-          .h(34)
+          .h(44)
           .flex_none()
-          .px(8)
-          .gap(6)
+          .px(14)
+          .gap(8)
           .items_center()
           .justify_between()
           .border_b(1)
-          .border_color(t.border)
-          .bg(t.chrome)
+          .border_color(p.borderHairline)
+          .bg(p.canvas)
           .child(
             h_flex()
               .flex_1()
               .min_w(0)
-              .gap(5)
+              .gap(7)
               .items_center()
-              .child(svg("mods/git-history/icons/git-branch.svg").size(12.5).flex_none().text_color(t.muted))
+              .child(div().font_family(fonts.serif).text_size(17).text_color(p.inkPrimary).child("Git"))
+              .child(svg("mods/git-history/icons/git-branch.svg").size(12.5).flex_none().text_color(p.accent))
               .child(
                 renderDropdownTrigger({
                   id: "git-repo-btn",

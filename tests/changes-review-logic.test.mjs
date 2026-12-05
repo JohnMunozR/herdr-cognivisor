@@ -604,17 +604,17 @@ describe("changes-review review-logic", () => {
   });
 
   test("extractResumeKeyFromTranscript and readDiskSessionBaseline preserve rev/startHead and prevent cross-workspace collisions", async () => {
-    assert.equal(extractResumeKeyFromTranscript("/home/nmr/.config/herdr-app/cognivisor/sessions/resume", "/ws"), "");
+    assert.equal(extractResumeKeyFromTranscript("/home/nmr/.config/herdr-app/foundry/sessions/resume", "/ws"), "");
     assert.equal(extractResumeKeyFromTranscript("Use /resume to restore a session\n  /resume   Resume chat", "/ws"), "");
     assert.equal(extractResumeKeyFromTranscript("\x1b[36m❯\x1b[0m /resume sess-42", "/ws"), "resume:sess-42");
-    assert.equal(extractResumeKeyFromTranscript("user@dev:~/herdr-cognivisor$ claude --resume", "/ws"), "resume:/ws");
+    assert.equal(extractResumeKeyFromTranscript("user@dev:~/herdr-foundry$ claude --resume", "/ws"), "resume:/ws");
 
     const fs = await import("node:fs/promises");
     const os = await import("node:os");
     const path = await import("node:path");
     const appHomeDir = await fs.mkdtemp(path.join(os.tmpdir(), "herdr-cr-baseline-"));
     try {
-      const ws = "/home/nmr/Projects/herdr-cognivisor";
+      const ws = "/home/nmr/Projects/herdr-foundry";
       const baseline = {
         version: 1,
         rev: 2,
@@ -643,28 +643,28 @@ describe("changes-review review-logic", () => {
   test("resolveWorkspaceRoot defers to paneCwd when spaceFolder is $HOME and matches files-search", () => {
     const appHomeDir = "/home/nmr/.config/herdr-app";
     const cases = [
-      { spaceFolder: "/home/nmr", paneCwd: "/home/nmr/Projects/herdr-cognivisor", appHomeDir },
+      { spaceFolder: "/home/nmr", paneCwd: "/home/nmr/Projects/herdr-foundry", appHomeDir },
       { spaceFolder: "/home/nmr", paneCwd: "/home/nmr", appHomeDir },
       { spaceFolder: "/home/nmr", paneCwd: null, appHomeDir },
-      { spaceFolder: "/home/nmr/Projects", paneCwd: "/home/nmr/Projects/herdr-cognivisor", appHomeDir },
-      { spaceFolder: "/home/nmr/Projects/herdr-cognivisor", paneCwd: "/home/nmr/Projects/herdr-cognivisor/mods", appHomeDir },
-      { spaceFolder: "/home/nmr/Projects/herdr-cognivisor", paneCwd: "/tmp/scratch", appHomeDir },
+      { spaceFolder: "/home/nmr/Projects", paneCwd: "/home/nmr/Projects/herdr-foundry", appHomeDir },
+      { spaceFolder: "/home/nmr/Projects/herdr-foundry", paneCwd: "/home/nmr/Projects/herdr-foundry/mods", appHomeDir },
+      { spaceFolder: "/home/nmr/Projects/herdr-foundry", paneCwd: "/tmp/scratch", appHomeDir },
       { spaceFolder: "C:\\Users\\nmr", paneCwd: "C:\\Users\\nmr\\work\\app", isWindows: true, appHomeDir: "C:\\Users\\nmr\\AppData\\Roaming\\herdr-app" },
     ];
     for (const c of cases) {
       assert.equal(resolveWorkspaceRoot(c), filesSearchResolveWorkspaceRoot(c));
     }
     assert.equal(isHomeDirectoryRoot("/home/nmr", null, appHomeDir), true);
-    assert.equal(resolveWorkspaceRoot(cases[0]), "/home/nmr/Projects/herdr-cognivisor");
+    assert.equal(resolveWorkspaceRoot(cases[0]), "/home/nmr/Projects/herdr-foundry");
     assert.equal(resolveWorkspaceRoot(cases[3]), "/home/nmr/Projects");
-    assert.equal(resolveWorkspaceRoot(cases[4]), "/home/nmr/Projects/herdr-cognivisor");
+    assert.equal(resolveWorkspaceRoot(cases[4]), "/home/nmr/Projects/herdr-foundry");
     assert.equal(resolveWorkspaceRoot(cases[5]), "/tmp/scratch");
     assert.equal(resolveWorkspaceRoot(cases[6]), "C:\\Users\\nmr\\work\\app");
   });
 
   test("mergeBusCandidateServices, parseNameStatusZ, and parseNumstatZ parse lock-free git outputs cleanly", () => {
     const candidates = [
-      { id: ".", name: "herdr-cognivisor", relPath: "", root: "/ws/herdr-cognivisor", isSibling: false, branch: "" },
+      { id: ".", name: "herdr-foundry", relPath: "", root: "/ws/herdr-foundry", isSibling: false, branch: "" },
       { id: "../mypass", name: "mypass", relPath: "", root: "/ws/mypass", isSibling: true, branch: "dev" },
     ];
     const busServices = [
@@ -675,7 +675,7 @@ describe("changes-review review-logic", () => {
     assert.deepEqual(
       merged.map((s) => ({ root: s.root, workingCount: s.workingCount ?? 0, branch: s.branch })),
       [
-        { root: "/ws/herdr-cognivisor", workingCount: 0, branch: "" },
+        { root: "/ws/herdr-foundry", workingCount: 0, branch: "" },
         { root: "/ws/mypass", workingCount: 2, branch: "dev" },
         { root: "/ws/extra", workingCount: 1, branch: "feat/x" },
       ],
@@ -1244,7 +1244,7 @@ describe("changes-review review-logic", () => {
     const t1215 = 1795454100000;
     const t1221 = 1795454460000;
 
-    // `updatedAt` written by cognivisor-tabs must NOT falsely anchor session start backward
+    // `updatedAt` written by foundry-tabs must NOT falsely anchor session start backward
     assert.deepEqual(resolveSessionStartTime({ updatedAt: t1205 }, t1221), { startedAt: t1221, anchored: false });
 
     // Explicit `sessionStartedAt` DOES anchor session start so agent edits before Review opens remain visible
@@ -1768,7 +1768,7 @@ describe("changes-review review-logic", () => {
     assert.equal(mainSource.includes("commit-dropdown-floating"), false, "commit dropdown overlay must be removed");
     assert.equal(mainSource.includes("service-filter-bar"), false, "service filter pill bar must be removed");
     assert.equal(mainSource.includes("microservice-review-bar"), false, "sole repo bar must be removed");
-    assert.equal(mainSource.includes("cognivisor.activeService"), false, "changes-review must not filter by activeService");
+    assert.equal(mainSource.includes("foundry.activeService"), false, "changes-review must not filter by activeService");
     assert.equal(mainSource.includes("./dropdown.js"), false, "changes-review must not import dropdown.js");
     assert.equal(mainSource.includes('["add", "-A"]'), false, "commit drawer must not run git add -A");
     assert.ok(mainSource.includes('["add", "--", ...slice]'), "commit drawer must stage only explicit visible dirty paths");
@@ -2543,7 +2543,7 @@ describe("changes-review review-logic", () => {
     );
 
     // 2. Zero-git local worktree inspection + discovery on real temp directories
-    const tmp = await mkdtemp(join(tmpdir(), "cognivisor-wt-"));
+    const tmp = await mkdtemp(join(tmpdir(), "foundry-wt-"));
     try {
       const mainRoot = join(tmp, "ms-company");
       const siblingWt = join(tmp, "ms-company-BMB-4570");
@@ -2856,7 +2856,7 @@ describe("changes-review review-logic", () => {
       }
     };
 
-    const tmp = await mkdtemp(join(tmpdir(), "cognivisor-func-"));
+    const tmp = await mkdtemp(join(tmpdir(), "foundry-func-"));
     try {
       const parentDir = join(tmp, "Global66");
       const mainCompany = join(parentDir, "ms-company");
@@ -3086,9 +3086,9 @@ describe("changes-review review-logic", () => {
     }
   });
 
-  test("regression: cognivisor-tabs guards all shared() reads inside render and panel sync against NullException", () => {
+  test("regression: foundry-tabs guards all shared() reads inside render and panel sync against NullException", () => {
     const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
-    const tabsSrc = readFileSync(join(repoRoot, "mods/cognivisor-tabs/main.js"), "utf8");
+    const tabsSrc = readFileSync(join(repoRoot, "mods/foundry-tabs/main.js"), "utf8");
     const codeOnly = tabsSrc.replace(/\/\/.*$/gm, "");
     const rawSharedCalls = codeOnly.match(/(?<!function\s)(?<!["'\`])\bshared\s*\(/g) || [];
     // Only the single helper `safeReadSharedObject` should invoke `shared(...)` directly.

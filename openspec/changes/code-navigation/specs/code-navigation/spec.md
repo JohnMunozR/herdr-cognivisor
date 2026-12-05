@@ -16,7 +16,7 @@ tags: [openspec, code-navigation, files-search, shared]
 `mods/files-search` (`[[submodule-mod-files-search]]`) SHALL render non-binary source files in `#main` using an interactive windowed code viewer by default while preserving an on-demand `Select Text` mode backed by `EditorState`.
 
 - The File Viewer MUST compute soft-wrapped visual sub-rows via `shared/code-wrap.js` (`computeWrapColumns`, `wrapStyledSpans`) coalescing viewport width reflows on a `16ms` timer (`timer.after(16, ...)`) and rendering only visible rows inside the viewport.
-- Opening or updating a File Viewer tab with `{ line, column, highlightSymbol, navSeq }` via `cognivisor.openFileTabs` MUST scroll the viewport to center the target line/row and visually highlight the target line and symbol.
+- Opening or updating a File Viewer tab with `{ line, column, highlightSymbol, navSeq }` via `foundry.openFileTabs` MUST scroll the viewport to center the target line/row and visually highlight the target line and symbol.
 - The File Viewer header MUST provide `←` (Back) and `→` (Forward) navigation history controls (`Alt+Left` / `Alt+Right` when focused), a `Copy` action (`cx.write_to_clipboard`), and an on-demand `Select Text` toggle button that allocates `EditorState.new({ readonly: true, ... })` ONLY while `Select Text` mode is active and releases it on toggle-off, target change, or `closeViewer()`.
 - Rendered Markdown mode (`isMarkdownFile`) MUST continue defaulting to `false` and remain mutually exclusive with `Select Text` mode.
 
@@ -54,8 +54,8 @@ Both the `#main` File Viewer and the Search Everywhere Preview (`files-search-wi
 
 ### Requirement: Multi-Service Symbol Indexing and Remote SSH Parity
 
-`mods/files-search/symbol-index.js` SHALL resolve cross-file and cross-service symbols across all repositories in `cognivisor.services` cleanly on local and remote (`on`) hosts:
+`mods/files-search/symbol-index.js` SHALL resolve cross-file and cross-service symbols across all repositories in `foundry.services` cleanly on local and remote (`on`) hosts:
 
-- On local workspaces, `symbol-index.js` MAY maintain an incremental symbol summary cache persisted at `${appHome()}/cognivisor/workspaces/<slug>-<fnv1a8>/symbols-index.json`, invalidated via debounced `watchFolder` events and `(mtimeMs, size)` checks.
+- On local workspaces, `symbol-index.js` MAY maintain an incremental symbol summary cache persisted at `${appHome()}/foundry/workspaces/<slug>-<fnv1a8>/symbols-index.json`, invalidated via debounced `watchFolder` events and `(mtimeMs, size)` checks.
 - On remote (`on`) workspaces or when unindexed symbols are queried, cross-file resolution MUST read direct import targets via `readTextFile(path, { on })` and query workspace symbols via bounded `rg` or lock-free `git grep` (`--no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false`) through `exec(..., { on })`.
 - All asynchronous resolution steps MUST guard against `_viewerClosed` / `_overlayClosed` and stale sequence tokens (`viewerNavSeq`, `viewerLoadSeq`) before mutating UI state or calling `cx.notify()`.

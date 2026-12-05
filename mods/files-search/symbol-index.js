@@ -333,7 +333,7 @@ function getSymbolCacheFilePath(serviceRoot, on = null, appHomeDir = null) {
   const cleanOn = typeof on === "string" && on.trim() ? on.trim() : "";
   const hashInput = cleanOn ? `${cleanRoot}::${cleanOn}` : cleanRoot;
   const base = basenameFs(cleanRoot).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "ws";
-  return `${cleanHome}/cognivisor/workspaces/${base}-${fnv1aHex(hashInput)}/symbols-index.json`;
+  return `${cleanHome}/foundry/workspaces/${base}-${fnv1aHex(hashInput)}/symbols-index.json`;
 }
 
 function parseJsonc(text) {
@@ -1667,7 +1667,7 @@ async function resolveJsModuleFile(specifier, fromFilePath, service, allServices
     if (loaded) return { ...loaded, service };
   }
 
-  // Probe sibling Cognivisor services if specifier names a workspace service package
+  // Probe sibling Foundry services if specifier names a workspace service package
   for (let i = 0; i < allServices.length; i += 1) {
     const other = allServices[i];
     if (other.root === service.root) continue;

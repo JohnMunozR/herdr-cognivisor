@@ -7,6 +7,7 @@ import {
   spaces, panes, focused, agents, terminals, exec, readTextFile, watchFolder,
   theme, settings, notify, hc, run, layout, props, shared, setShared, window, appHome,
 } from "herdr";
+import { resolveEditorialPalette, resolveEditorialFonts } from "./editorial-ui.js";
 import {
   DISCOVER_SKIP_DIRS,
   diffRows,
@@ -179,7 +180,7 @@ async function getDiskBaselineMtimeMs(appHomeDir, tabId) {
 
 function safeReadFlows() {
   try {
-    return readPlainObject(shared("cognivisor.flows"));
+    return readPlainObject(shared("foundry.flows"));
   } catch (err) {
     const msg = String(err?.message || err || "");
     if (!err || /out of memory/i.test(msg)) {
@@ -230,7 +231,7 @@ function mergeSessionBaselineIntoFlow(tabId, baseline, sessionRepos = null, forc
       delete updatedEntry.worktreeBindings;
     }
   }
-  setShared("cognivisor.flows", {
+  setShared("foundry.flows", {
     ...flows,
     [tabId]: updatedEntry,
   });
@@ -250,7 +251,7 @@ function persistFlowWorktreeBindings(tabId, nextBindings) {
   } else {
     delete updated.worktreeBindings;
   }
-  setShared("cognivisor.flows", { ...flows, [tabId]: updated });
+  setShared("foundry.flows", { ...flows, [tabId]: updated });
 }
 
 function getLiveTabIdsSet() {
@@ -398,7 +399,7 @@ function location() {
   const space = (spaces() || []).find((s) => s.active) || null;
   const f = focused();
   const allPanes = panes() || [];
-  const storedAgentTabs = readPlainObject(safeShared("cognivisor.spaceAgentTabs", {}));
+  const storedAgentTabs = readPlainObject(safeShared("foundry.spaceAgentTabs", {}));
   const sessionTabId = resolveSessionAgentTabId(space, allPanes, storedAgentTabs);
   const spaceTabs = new Set((space?.tabs ?? []).map((t) => t.id));
   const spacePanes = allPanes.filter((p) => spaceTabs.has(p.tab));
@@ -804,7 +805,7 @@ function getActiveSpaceAndTab() {
   const allPanes = panes() || [];
   const activeSpace = allSpaces.find((s) => s.active) || null;
   const activeTab = activeSpace?.tabs?.find((t) => t.active) || null;
-  const storedAgentTabs = readPlainObject(safeShared("cognivisor.spaceAgentTabs", {}));
+  const storedAgentTabs = readPlainObject(safeShared("foundry.spaceAgentTabs", {}));
   const sessionTabId = resolveSessionAgentTabId(activeSpace, allPanes, storedAgentTabs);
   return { activeSpace, activeTab, activeTabId: activeTab?.id || null, sessionTabId };
 }
@@ -832,7 +833,7 @@ function updateTabFlow(tabId, mutator, workspaceRoot = "") {
     workspaceRoot: prev.workspaceRoot || workspaceRoot || "",
     updatedAt: Date.now(),
   };
-  setShared("cognivisor.flows", { ...flows, [tabId]: nextFlow });
+  setShared("foundry.flows", { ...flows, [tabId]: nextFlow });
   return nextFlow;
 }
 
@@ -849,7 +850,7 @@ export default class ChangesReview extends View {
         if (!flowsBusOomDetected) return;
         flowsBusOomDetected = false;
         try {
-          setShared("cognivisor.flows", {});
+          setShared("foundry.flows", {});
         } catch {}
       });
     }
@@ -867,7 +868,7 @@ export default class ChangesReview extends View {
     this.focusCommentTask = null;
     this.handle = cx.focus_handle();
     this.bottomTab = "review"; // "review" | "commit"
-    this.reviews = []; // Cached mirror of shared("cognivisor.reviewNotes")[sessionKey]
+    this.reviews = []; // Cached mirror of shared("foundry.reviewNotes")[sessionKey]
     this.activeComment = null; // { fileKey, serviceId, serviceName, repoRoot, file, displayPath, line, side, baseRef, snippet }
     this.commentText = "";
     this.sendingReview = false;
@@ -1022,7 +1023,7 @@ export default class ChangesReview extends View {
     const vp = props() || this.viewerProps || {};
     const allSpaces = spaces() || [];
     const allPanes = panes() || [];
-    const storedAgentTabs = readPlainObject(safeShared("cognivisor.spaceAgentTabs", {}));
+    const storedAgentTabs = readPlainObject(safeShared("foundry.spaceAgentTabs", {}));
 
     if (this.isViewerMode()) {
       const targetSpaceId = vp.spaceId || null;
@@ -1065,9 +1066,9 @@ export default class ChangesReview extends View {
     if (!activeTab?.id) return;
     const hasTerminal = allPanes.some((p) => p.tab === activeTab.id && Boolean(p.terminal));
     if (!hasTerminal) return;
-    const prev = readPlainObject(safeShared("cognivisor.spaceAgentTabs", {}));
+    const prev = readPlainObject(safeShared("foundry.spaceAgentTabs", {}));
     if (prev[activeSpace.id] === activeTab.id) return;
-    setShared("cognivisor.spaceAgentTabs", { ...prev, [activeSpace.id]: activeTab.id });
+    setShared("foundry.spaceAgentTabs", { ...prev, [activeSpace.id]: activeTab.id });
   }
 
   scheduleAgentTabSync(cx) {
@@ -1102,17 +1103,17 @@ export default class ChangesReview extends View {
 
   getSessionReviews(ctx = null) {
     const c = ctx || this.getSessionContext();
-    const allNotes = readPlainObject(safeShared("cognivisor.reviewNotes", {}));
+    const allNotes = readPlainObject(safeShared("foundry.reviewNotes", {}));
     const list = allNotes[c.notesKey];
     return Array.isArray(list) ? list : [];
   }
 
   saveSessionReviews(nextReviews, ctx = null) {
     const c = ctx || this.getSessionContext();
-    const prevAll = readPlainObject(safeShared("cognivisor.reviewNotes", {}));
+    const prevAll = readPlainObject(safeShared("foundry.reviewNotes", {}));
     const safeList = Array.isArray(nextReviews) ? nextReviews : [];
     this.reviews = safeList;
-    setShared("cognivisor.reviewNotes", { ...prevAll, [c.notesKey]: safeList });
+    setShared("foundry.reviewNotes", { ...prevAll, [c.notesKey]: safeList });
     return safeList;
   }
 
@@ -1445,9 +1446,9 @@ export default class ChangesReview extends View {
     const termMap = new Map(allTerminals.map((t) => [t.address, t]));
 
     const isRunner = (addr, pane) => {
-      if (pane?.labels?.cognivisorRunner === "true") return true;
+      if (pane?.labels?.foundryRunner === "true") return true;
       const term = addr ? termMap.get(addr) : null;
-      return term?.labels?.cognivisorRunner === "true";
+      return term?.labels?.foundryRunner === "true";
     };
 
     const toTerminalAgent = (term, fallbackTabId) => {
@@ -1461,7 +1462,7 @@ export default class ChangesReview extends View {
       };
     };
 
-    // 1. cognivisor.flows[targetTabId]?.leadTerminal -> match in agents() or terminals() (excluding runners)
+    // 1. foundry.flows[targetTabId]?.leadTerminal -> match in agents() or terminals() (excluding runners)
     if (targetTabId) {
       const flows = readFlows();
       const leadAddr = flows[targetTabId]?.leadTerminal || null;
@@ -1473,13 +1474,13 @@ export default class ChangesReview extends View {
       }
     }
 
-    // 2. focused()?.agent -> match in agents() (excluding cognivisorRunner=true)
+    // 2. focused()?.agent -> match in agents() (excluding foundryRunner=true)
     if (f?.agent && !isRunner(f.agent, null)) {
       const focusedAgent = agentMap.get(f.agent);
       if (focusedAgent) return focusedAgent;
     }
 
-    // 3. Non-runner agent in targetTabId (panes() + terminals() + agents(), excluding labels?.cognivisorRunner === "true")
+    // 3. Non-runner agent in targetTabId (panes() + terminals() + agents(), excluding labels?.foundryRunner === "true")
     if (targetTabId) {
       const tabPanes = allPanes.filter((p) => p.tab === targetTabId && p.terminal && !isRunner(p.terminal, p));
       const sortedTabPanes = [...tabPanes].sort((a, b) => Number(Boolean(b.focused)) - Number(Boolean(a.focused)));
@@ -2032,7 +2033,7 @@ export default class ChangesReview extends View {
     const { activeSpace, sessionTabId } = getActiveSpaceAndTab();
     const normWs = normPathStr(workspaceRoot);
     const cmpWs = normCmpStr(workspaceRoot, this.isWindows);
-    const bus = !force ? safeShared("cognivisor.services", null) : null;
+    const bus = !force ? safeShared("foundry.services", null) : null;
     if (typeof bus?.ts === "number") {
       this.lastConsumedBusTs = bus.ts;
       this.lastConsumedBusSig = bus.sig || String(bus.ts);
@@ -2129,7 +2130,7 @@ export default class ChangesReview extends View {
       ? Array.from(
           new Set([
             ...(tabFlowObj?.leadTerminal ? [tabFlowObj.leadTerminal] : []),
-            ...allPanesList.filter((p) => p.tab === sessionTabId && p.terminal && p.labels?.cognivisorRunner !== "true").map((p) => p.terminal),
+            ...allPanesList.filter((p) => p.tab === sessionTabId && p.terminal && p.labels?.foundryRunner !== "true").map((p) => p.terminal),
             ...(agents() || []).filter((a) => a.tab === sessionTabId).map((a) => a.address),
           ])
         )
@@ -2796,9 +2797,9 @@ export default class ChangesReview extends View {
         this.services = services;
         this.root = services[0]?.root || this.activeWorkspaceWorktree?.root || workspaceRoot;
 
-        // Only publish cognivisor.services when sessionTabId is resolved (never wipe bus on null tab).
+        // Only publish foundry.services when sessionTabId is resolved (never wipe bus on null tab).
         if (sessionTabId) {
-          const existingBus = safeShared("cognivisor.services", null);
+          const existingBus = safeShared("foundry.services", null);
           const sameBusWorkspace = Boolean(existingBus && normCmpStr(existingBus.workspaceRoot, isWindows) === cmpWs);
           const nextCandidates = (sameBusWorkspace && Array.isArray(existingBus.candidates))
             ? existingBus.candidates
@@ -2819,7 +2820,7 @@ export default class ChangesReview extends View {
             const pubTs = Date.now();
             this.lastConsumedBusTs = pubTs;
             this.lastConsumedBusSig = servicesSig;
-            setShared("cognivisor.services", {
+            setShared("foundry.services", {
               tabId: sessionTabId,
               workspaceRoot,
               on,
@@ -4774,7 +4775,7 @@ export default class ChangesReview extends View {
 
   renderPanel(cx) {
     const visible = isChangesVisible();
-    const bus = safeShared("cognivisor.services", null);
+    const bus = safeShared("foundry.services", null);
     const busTs = typeof bus?.ts === "number" ? bus.ts : 0;
     const busSig = bus?.sig || (busTs > 0 ? String(busTs) : "");
     const busChanged = Boolean(busSig && busSig !== this.lastConsumedBusSig);
@@ -4798,7 +4799,7 @@ export default class ChangesReview extends View {
     const curSpace = allSpaces.find((s) => s.active);
     const curTab = (curSpace?.tabs || []).find((t) => t.active);
     if (curSpace?.id && curTab?.id && allPanes.some((p) => p.tab === curTab.id && Boolean(p.terminal))) {
-      const storedAgentTabs = readPlainObject(safeShared("cognivisor.spaceAgentTabs", {}));
+      const storedAgentTabs = readPlainObject(safeShared("foundry.spaceAgentTabs", {}));
       if (storedAgentTabs[curSpace.id] !== curTab.id) {
         this.scheduleAgentTabSync(cx);
       }
@@ -4839,27 +4840,29 @@ export default class ChangesReview extends View {
     const allFilesReviewed = this.files.length > 0 && reviewedFilesCount === this.files.length;
     const compactPanel = (this.panelWidth || 420) < 380;
 
+    const p = resolveEditorialPalette(t);
+    const fonts = resolveEditorialFonts(settings?.());
     const renderPanelHeaderBadges = () =>
-      h_flex().flex_none().gap(6).items_center()
-        .child(div().flex_none().text_size(11.5).font_semibold().child("Changes"))
-        .child(div().flex_none().px(5).py(0.5).rounded(4).bg(t.raised).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(compactPanel ? `${this.files.length}` : `${this.files.length} files`))
+      h_flex().flex_none().gap(7).items_center()
+        .child(div().flex_none().font_family(fonts.serif).text_size(17).text_color(p.inkPrimary).child("Review"))
+        .child(div().flex_none().px(7).py(1).rounded_full().bg(p.elevated).border_1().border_color(p.borderHairline).font_family(fonts.mono).text_size(10).text_color(p.inkSecondary).child(compactPanel ? `${this.files.length}` : `${this.files.length} files`))
         .when(this.files.length > 0 && reviewedFilesCount > 0, (el) => el.child(
           div()
             .flex_none()
-            .px(5)
-            .py(0.5)
-            .rounded(4)
+            .px(7)
+            .py(1)
+            .rounded_full()
             .border_1()
-            .border_color(allFilesReviewed ? hexWithAlpha(passColor, "77") : t.border)
-            .when(allFilesReviewed, (b) => b.bg(hexWithAlpha(passColor, "22")))
-            .when(!allFilesReviewed, (b) => b.bg(t.raised))
+            .border_color(allFilesReviewed ? p.accentBorder : p.borderHairline)
+            .bg(allFilesReviewed ? p.accentSoft : p.elevated)
+            .font_family(fonts.mono)
             .text_size(10)
             .font_medium()
-            .text_color(allFilesReviewed ? passColor : t.muted)
+            .text_color(allFilesReviewed ? p.accent : p.inkSecondary)
             .child(`${reviewedFilesCount}/${this.files.length} ✓`)
         ));
 
-    return v_flex().id("changes").size_full().min_h(0).rounded(0).overflow_hidden().relative().bg(t.chrome).border_l(1).border_color(t.border).text_color(t.foreground).text_size(12.5).track_focus(this.handle)
+    return v_flex().id("changes").size_full().min_h(0).rounded(0).overflow_hidden().relative().bg(p.surface).border_l(1).border_color(p.borderHairline).font_family(fonts.sans).text_color(p.inkPrimary).text_size(12.5).track_focus(this.handle)
       .on_size_change((size, cx) => {
         const w = Math.round(size?.width || 0);
         const prevW = this.panelWidth || 420;
@@ -4890,11 +4893,11 @@ export default class ChangesReview extends View {
       })
       // Compact unified header (no commit picker, no repo filter bar)
       .child(
-        h_flex().min_h(34).flex_none().px(10).py(5).gap(6).items_center().border_b(1).border_color(t.border)
+        h_flex().h(44).flex_none().px(14).gap(8).items_center().bg(p.canvas).border_b(1).border_color(p.borderHairline)
           .child(renderPanelHeaderBadges())
           .child(div().flex_1())
-          .child(div().flex_none().text_size(10.5).text_color(add).child(`+${addCount}`))
-          .child(div().flex_none().text_size(10.5).text_color(del).child(`−${delCount}`))
+          .child(div().flex_none().font_family(fonts.mono).text_size(10.5).text_color(add).child(`+${addCount}`))
+          .child(div().flex_none().font_family(fonts.mono).text_size(10.5).text_color(del).child(`−${delCount}`))
       )
 
       // Contextual Git worktree isolation scope bar (rendered ONLY when linked worktrees exist)

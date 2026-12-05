@@ -11,6 +11,7 @@ import {
   isPrPanelVisible,
   resolveSessionAgentTabId,
   resolveWorkspaceFolder,
+  resolveWorkspaceCandidates,
   stripRemotePrefix,
   isBaseBranchName,
   parseForEachRefOutput,
@@ -76,6 +77,10 @@ describe("pr-review: lock-free flags & path helpers", () => {
 
     const projectSpace = { id: "s2", folder: "/home/nmr/Projects/api", active: "t1", tabs: [{ id: "t1" }] };
     assert.equal(resolveWorkspaceFolder(projectSpace, panes, {}), "/home/nmr/Projects/api");
+
+    const parentSpace = { id: "s3", folder: "/home/nmr/Projects", active: "t1", tabs: [{ id: "t1" }] };
+    const candidates = resolveWorkspaceCandidates(parentSpace, panes, {}, "p1");
+    assert.deepEqual(candidates, ["/home/nmr/Projects/api", "/home/nmr/Projects"]);
   });
 
   it("preserves session agent tab id while non-terminal PR review tab is active", () => {
@@ -336,7 +341,7 @@ describe("pr-review: checklist, inline notes, markdown export & helpers", () => 
       sessionTabId: "t1",
       flows: { t1: { leadTerminal: "agent-lead" } },
       allAgents: [
-        { address: "agent-runner", labels: { cognivisorRunner: "true" } },
+        { address: "agent-runner", labels: { foundryRunner: "true" } },
         { address: "agent-lead", labels: {} },
       ],
     });

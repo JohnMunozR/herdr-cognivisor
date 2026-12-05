@@ -41,7 +41,7 @@ describe("files-search session-baseline", () => {
             ".\\src\\App.js": { status: " M", sig: "120:1700000000000" },
           },
         },
-        "C:\\Users\\dev\\herdr-cognivisor": {
+        "C:\\Users\\dev\\herdr-foundry": {
           dirtyFiles: {},
         },
       },
@@ -55,7 +55,7 @@ describe("files-search session-baseline", () => {
         "src/App.js": { status: " M", sig: "120:1700000000000" },
       },
     });
-    assert.deepEqual(normalized.repos["C:/Users/dev/herdr-cognivisor"], {
+    assert.deepEqual(normalized.repos["C:/Users/dev/herdr-foundry"], {
       dirtyFiles: {},
     });
   });
@@ -155,7 +155,7 @@ describe("files-search session-baseline", () => {
           "/home/dev/projects/mypass": {
             dirtyFiles: { "package.json": { status: " M", sig: "300:1699999990000" } },
           },
-          "/home/dev/projects/herdr-cognivisor": {
+          "/home/dev/projects/herdr-foundry": {
             dirtyFiles: { "dirty.js": { status: "??", sig: "50:1699999980000" } },
           },
         },
@@ -189,7 +189,7 @@ describe("files-search session-baseline", () => {
   });
 
   it("ignores /resume inside paths or help banners and handles no-stat QuickJS binary/dir fallbacks", async () => {
-    assert.equal(terminalHasResumeCommand("ls ~/.config/herdr-app/cognivisor/sessions/resume\n"), false);
+    assert.equal(terminalHasResumeCommand("ls ~/.config/herdr-app/foundry/sessions/resume\n"), false);
     assert.equal(terminalHasResumeCommand("Type /resume to continue your previous conversation"), false);
     assert.equal(terminalHasResumeCommand("  /resume   Resume a previous session\n"), false);
     assert.equal(terminalHasResumeCommand("\x1b[32m❯\x1b[0m /resume my-prev-session\n"), true);
@@ -231,10 +231,10 @@ describe("files-search session-baseline", () => {
     assert.equal(
       resolveWorkspaceRoot({
         spaceFolder: "/home/nmr",
-        paneCwd: "/home/nmr/Projects/herdr-cognivisor",
+        paneCwd: "/home/nmr/Projects/herdr-foundry",
         appHomeDir,
       }),
-      "/home/nmr/Projects/herdr-cognivisor",
+      "/home/nmr/Projects/herdr-foundry",
     );
     assert.equal(
       resolveWorkspaceRoot({
@@ -247,22 +247,22 @@ describe("files-search session-baseline", () => {
     assert.equal(
       resolveWorkspaceRoot({
         spaceFolder: "/home/nmr/Projects",
-        paneCwd: "/home/nmr/Projects/herdr-cognivisor",
+        paneCwd: "/home/nmr/Projects/herdr-foundry",
         appHomeDir,
       }),
       "/home/nmr/Projects",
     );
     assert.equal(
       resolveWorkspaceRoot({
-        spaceFolder: "/home/nmr/Projects/herdr-cognivisor",
-        paneCwd: "/home/nmr/Projects/herdr-cognivisor/mods",
+        spaceFolder: "/home/nmr/Projects/herdr-foundry",
+        paneCwd: "/home/nmr/Projects/herdr-foundry/mods",
         appHomeDir,
       }),
-      "/home/nmr/Projects/herdr-cognivisor",
+      "/home/nmr/Projects/herdr-foundry",
     );
     assert.equal(
       resolveWorkspaceRoot({
-        spaceFolder: "/home/nmr/Projects/herdr-cognivisor",
+        spaceFolder: "/home/nmr/Projects/herdr-foundry",
         paneCwd: "/home/nmr/Projects/other-repo",
         appHomeDir,
       }),

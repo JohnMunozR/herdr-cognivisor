@@ -146,7 +146,7 @@ export function syncSpaceAgentTabs() {
   const allSpaces = spaces() || [];
   if (!allSpaces.length) return;
   const allPanes = panes() || [];
-  const prev = asPlainObject(shared("cognivisor.spaceAgentTabs"));
+  const prev = asPlainObject(shared("foundry.spaceAgentTabs"));
   const next = {};
 
   for (const space of allSpaces) {
@@ -170,7 +170,7 @@ export function syncSpaceAgentTabs() {
   }
 
   if (!shallowEqualStringMap(prev, next)) {
-    setShared("cognivisor.spaceAgentTabs", next);
+    setShared("foundry.spaceAgentTabs", next);
   }
 }
 
@@ -192,7 +192,7 @@ export function location() {
     || null;
 
   const tabHasTerminal = tabId => Boolean(tabId && spacePanes.some(p => p.tab === tabId && Boolean(p.terminal)));
-  const openFileTabs = asPlainObject(shared("cognivisor.openFileTabs"));
+  const openFileTabs = asPlainObject(shared("foundry.openFileTabs"));
   const isFileViewerTab = tabId => Boolean(
     tabId && (
       openFileTabs[tabId] ||
@@ -207,7 +207,7 @@ export function location() {
   if (activeTab && !isNonTerminalActive) {
     anchoredTabId = activeTab.id;
   } else {
-    const storedAgentTabId = space?.id ? asPlainObject(shared("cognivisor.spaceAgentTabs"))[space.id] : null;
+    const storedAgentTabId = space?.id ? asPlainObject(shared("foundry.spaceAgentTabs"))[space.id] : null;
     if (storedAgentTabId && spaceTabIds.has(storedAgentTabId) && tabHasTerminal(storedAgentTabId)) {
       anchoredTabId = storedAgentTabId;
     } else {
@@ -254,7 +254,7 @@ export function workspaceContextKey(loc = location()) {
 }
 
 export function resolveServiceForFile(root, relOrPath, absPath, isWin = false, localServices = null) {
-  const bus = asPlainObject(shared("cognivisor.services"));
+  const bus = asPlainObject(shared("foundry.services"));
   const merged = [];
   const seenKeys = new Set();
   const addList = list => {
@@ -300,7 +300,7 @@ export function resolveServiceForFile(root, relOrPath, absPath, isWin = false, l
 }
 
 export function collectRegisteredServices(localServices = null) {
-  const bus = asPlainObject(shared("cognivisor.services"));
+  const bus = asPlainObject(shared("foundry.services"));
   const merged = [];
   const seen = new Set();
   const addList = list => {
@@ -365,7 +365,7 @@ export function hasMatchingOpenTabInSpace(spaceId, root, absPath, isWin, exclude
     (panes() || []).filter(p => p?.mod === "files-search" && p?.tab).map(p => p.tab)
   );
   const spaceTabIds = new Set((targetSpace.tabs || []).map(t => t?.id).filter(Boolean));
-  const { tabs: prunedTabs } = pruneOpenFileTabs(asPlainObject(shared("cognivisor.openFileTabs")), allLiveTabIds, filePaneTabIds);
+  const { tabs: prunedTabs } = pruneOpenFileTabs(asPlainObject(shared("foundry.openFileTabs")), allLiveTabIds, filePaneTabIds);
   const match = findMatchingOpenFileTab(prunedTabs, spaceTabIds, filePaneTabIds, normPathStr(root || targetSpace.folder || ""), absPath, isWin);
   return Boolean(match && match.tabId !== excludeTabId);
 }
@@ -430,7 +430,7 @@ export function openFileInTab({
   );
   const spaceTabIds = new Set((targetSpace.tabs || []).map(t => t?.id).filter(Boolean));
 
-  const rawOpenTabs = asPlainObject(shared("cognivisor.openFileTabs"));
+  const rawOpenTabs = asPlainObject(shared("foundry.openFileTabs"));
   const { tabs: prunedTabs, changed: prunedChanged } = pruneOpenFileTabs(rawOpenTabs, allLiveTabIds, filePaneTabIds);
   const resolvedIcon = resolveFileIcon(absPath, theme());
   const iconPath = resolvedIcon.path;
@@ -462,7 +462,7 @@ export function openFileInTab({
       ...prunedTabs,
       [match.tabId]: nextEntry,
     };
-    setShared("cognivisor.openFileTabs", nextTabs);
+    setShared("foundry.openFileTabs", nextTabs);
     run("tab.select", { id: match.tabId });
     return { reused: true, tabId: match.tabId, absPath };
   }
@@ -482,21 +482,21 @@ export function openFileInTab({
     );
     if (unclaimedTab) {
       if (prunedChanged) {
-        setShared("cognivisor.openFileTabs", prunedTabs);
+        setShared("foundry.openFileTabs", prunedTabs);
       }
       run("tab.select", { id: unclaimedTab.id });
       return { reused: true, tabId: unclaimedTab.id, absPath };
     }
     if (shouldReuseInFlightPendingViewerOpen(pendingEntry, now)) {
       if (prunedChanged) {
-        setShared("cognivisor.openFileTabs", prunedTabs);
+        setShared("foundry.openFileTabs", prunedTabs);
       }
       return { reused: true, pending: true, absPath };
     }
   }
 
   if (prunedChanged) {
-    setShared("cognivisor.openFileTabs", prunedTabs);
+    setShared("foundry.openFileTabs", prunedTabs);
   }
 
   const existingTitles = new Set();
@@ -708,7 +708,7 @@ export function cacheSessionBaseline(tabId, baseline) {
 
 export function safeReadFlows() {
   try {
-    return asPlainObject(shared("cognivisor.flows"));
+    return asPlainObject(shared("foundry.flows"));
   } catch {
     return {};
   }

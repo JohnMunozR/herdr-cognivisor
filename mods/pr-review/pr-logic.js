@@ -121,20 +121,63 @@ export function resolveSessionAgentTabId(space, allPanes, spaceAgentTabs) {
   return activeTabId || "";
 }
 
-export function resolveWorkspaceFolder(space, allPanes, spaceAgentTabs) {
-  if (!space) return "";
-  const folder = typeof space.folder === "string" ? space.folder.trim() : "";
-  const sessionTabId = resolveSessionAgentTabId(space, allPanes, spaceAgentTabs);
-  const panes = Array.isArray(allPanes) ? allPanes : [];
-  const tabPane = panes.find((p) => p?.tab === sessionTabId && !p?.mod && p?.cwd);
-  const anyPane = tabPane || panes.find((p) => !p?.mod && p?.cwd && (space.tabs || []).some((t) => t?.id === p.tab));
-  const paneCwd = anyPane?.cwd ? String(anyPane.cwd).trim() : "";
+export function resolveWorkspaceFolder(space, allPanes, spaceAgentTabs, focusedPaneId = "") {
+  const candidates = resolveWorkspaceCandidates(space, allPanes, spaceAgentTabs, focusedPaneId);
+  return candidates[0] || "";
+}
 
-  if (!folder) return paneCwd;
-  if (isHomeDirectoryRoot(folder) && paneCwd && normalizeGitPath(paneCwd) !== normalizeGitPath(folder)) {
-    return paneCwd;
+/**
+ * Return ordered, deduplicated candidate directories for single-repo Git discovery:
+ * 1. Focused terminal pane cwd in this Space
+ * 2. Active session agent tab's terminal pane cwd
+ * 3. space.folder (unless home directory while a deeper pane cwd exists)
+ * 4. Any other terminal pane cwd in this Space
+ */
+export function resolveWorkspaceCandidates(space, allPanes, spaceAgentTabs, focusedPaneId = "") {
+  if (!space) return [];
+  const panes = Array.isArray(allPanes) ? allPanes : [];
+  const spaceTabIds = new Set((Array.isArray(space.tabs) ? space.tabs : []).map((t) => t?.id).filter(Boolean));
+  const sessionTabId = resolveSessionAgentTabId(space, panes, spaceAgentTabs);
+  const spaceFolder = typeof space.folder === "string" ? space.folder.trim() : "";
+
+  const out = [];
+  const seen = new Set();
+  const push = (dir) => {
+    const clean = typeof dir === "string" ? dir.trim() : "";
+    if (!clean) return;
+    const norm = normalizeGitPath(clean);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    out.push(clean);
+  };
+
+  // 1. Focused terminal pane cwd in this space
+  if (focusedPaneId) {
+    const focPane = panes.find((p) => p?.id === focusedPaneId && !p?.mod && p?.cwd && spaceTabIds.has(p.tab));
+    if (focPane?.cwd) push(focPane.cwd);
   }
-  return folder;
+
+  // 2. Active session tab terminal pane cwd
+  if (sessionTabId) {
+    const tabPane = panes.find((p) => p?.tab === sessionTabId && !p?.mod && p?.cwd);
+    if (tabPane?.cwd) push(tabPane.cwd);
+  }
+
+  // 3. space.folder (if not a home root when we already have a deeper pane cwd)
+  if (spaceFolder && !(isHomeDirectoryRoot(spaceFolder) && out.length > 0)) {
+    push(spaceFolder);
+  }
+
+  // 4. Any other terminal pane cwd in this space
+  for (const p of panes) {
+    if (p && !p.mod && p.cwd && spaceTabIds.has(p.tab)) {
+      push(p.cwd);
+    }
+  }
+
+  // 5. Fallback to spaceFolder even if home root
+  if (spaceFolder) push(spaceFolder);
+  return out;
 }
 
 // --- Git Branch Parsing & Base Auto-Detection ---
@@ -963,7 +1006,7 @@ export function findActiveAgentFromList({
   const agents = Array.isArray(allAgents) ? allAgents : [];
   const terminals = Array.isArray(allTerminals) ? allTerminals : [];
   const panes = Array.isArray(allPanes) ? allPanes : [];
-  const isRunner = (item) => item?.labels?.cognivisorRunner === "true";
+  const isRunner = (item) => item?.labels?.foundryRunner === "true";
 
   const byAddr = new Map();
   for (const a of agents) {
@@ -973,7 +1016,7 @@ export function findActiveAgentFromList({
     if (t?.address && !byAddr.has(t.address)) byAddr.set(t.address, t);
   }
 
-  // 1. Lead terminal recorded in cognivisor.flows[sessionTabId]
+  // 1. Lead terminal recorded in foundry.flows[sessionTabId]
   const flow = sessionTabId && flows && typeof flows === "object" ? flows[sessionTabId] : null;
   if (flow?.leadTerminal && byAddr.has(flow.leadTerminal)) {
     const lead = byAddr.get(flow.leadTerminal);

@@ -14,7 +14,7 @@ tags: [mod, agent-chat, gpui-kit, claude-code, antigravity]
 
 ## Exported Surface
 
-- **GPUI View (`main.js`):** Default export `AgentChat extends View` mounted inside `#main-chat` (`layouts/cognivisor.json`).
+- **GPUI View (`main.js`):** Default export `AgentChat extends View` mounted inside `#main-chat` (`layouts/foundry.json`).
 - **Pure Logic Modules (zero GPUI/Herdr imports, tested via `tests/agent-chat-logic.test.mjs`):**
   - `chat-logic.js`: `resolveMainStackTarget`, `toggleTabChatMode`, `detectAgentKind`, `groupChatItems`, `estimateChatRowHeight`, `filterSlashCommands`, `extractToolFilePath`, `formatTokenCount`.
   - `session-locator.js`: `encodeClaudeProjectDir`, `parseClaudePidSession`, `extractAgyConversationIdFromPath`, `resolveClaudeSessionFile`, `resolveAgySessionFile`.
@@ -23,7 +23,7 @@ tags: [mod, agent-chat, gpui-kit, claude-code, antigravity]
 
 ## Shared State Keys
 
-- **Reads & Writes:** `cognivisor.chatView` (`Record<tabId, { mode: "auto" | "chat" | "terminal", updatedAt: number }>`).
+- **Reads & Writes:** `foundry.chatView` (`Record<tabId, { mode: "auto" | "chat" | "terminal", updatedAt: number }>`).
 - **Emits:** `files-search.select` (clicking a read/file tool chip) and `changes-review.focus` (clicking an edit tool chip).
 
 ## Invariants & Forbidden Reaches

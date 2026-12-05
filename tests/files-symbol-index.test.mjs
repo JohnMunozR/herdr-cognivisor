@@ -521,7 +521,7 @@ describe("files-search symbol-index cross-file & cross-service navigation", () =
     await symIdx.warmServiceSymbolIndex({ service: localSvc, on: null, appHomeDir });
 
     // Two distinct workspace hash directories must exist on disk (no overwrite between local and SSH `on`).
-    const wsDir = path.join(appHomeDir, "cognivisor", "workspaces");
+    const wsDir = path.join(appHomeDir, "foundry", "workspaces");
     const subdirs = await fs.readdir(wsDir);
     assert.equal(subdirs.length, 2);
 
@@ -659,7 +659,7 @@ describe("files-search symbol-index cross-file & cross-service navigation", () =
     assert.match(symIdx.peekCachedSourceText(entryPath, null) || "", /import \{ calcTax \}/);
 
     // Reject stale version: 1 disk caches and rebuild cleanly under INDEX_CACHE_VERSION = 2
-    const wsDir = path.join(appHomeDir, "cognivisor", "workspaces");
+    const wsDir = path.join(appHomeDir, "foundry", "workspaces");
     const wsFolders = await fs.readdir(wsDir);
     let corruptedCachePath = null;
     for (const d of wsFolders) {
@@ -1168,7 +1168,7 @@ describe("files-search symbol-index cross-file & cross-service navigation", () =
     await fs.writeFile(entryPath, entrySrc);
 
     const svc = { id: "g1", name: "granular-svc", root: svcRoot, on: null };
-    const wsCacheDir = path.join(appHomeDir, "cognivisor", "workspaces");
+    const wsCacheDir = path.join(appHomeDir, "foundry", "workspaces");
 
     // Read-only unwarmed check must return false without creating disk cache artifacts
     assert.equal(symIdx.isServiceIndexWarmed(svcRoot, null), false);

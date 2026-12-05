@@ -149,7 +149,7 @@ export class OverlayController {
     syncSpaceAgentTabs();
     const loc = location();
     this.searchSpaceId = p?.spaceId || loc.space || spaces().find(s => s.active)?.id || null;
-    this.searchRoot = p?.root || loc.cwd || shared("cognivisor.services")?.workspaceRoot;
+    this.searchRoot = p?.root || loc.cwd || shared("foundry.services")?.workspaceRoot;
     this.searchOn = p?.on ?? loc.on ?? null;
     this.searchIsWindows = !this.searchOn && window()?.platform === "windows";
     this._overlayClosed = false;
@@ -1287,7 +1287,7 @@ export class OverlayController {
                 parseSearchOutputLines(gitRes.stdout, q, "", MAX_TEXT_RESULTS, results);
               }
             } else {
-              const bus = shared("cognivisor.services");
+              const bus = shared("foundry.services");
               const hasBusCandidates = Boolean(
                 bus &&
                 normPathStr(bus.workspaceRoot) === normPathStr(root) &&
@@ -1298,7 +1298,7 @@ export class OverlayController {
               const services = hasBusCandidates ? bus.candidates : await discoverRepos(root, on, isWindows);
               if (this._overlayClosed || seq !== this.searchSeq) return;
               if (services && services.length > 0) {
-                const activeId = shared("cognivisor.activeService")?.serviceId;
+                const activeId = shared("foundry.activeService")?.serviceId;
                 const ordered = activeId
                   ? [...services].sort((a, b) => (b.id === activeId ? 1 : 0) - (a.id === activeId ? 1 : 0))
                   : services;
@@ -1978,14 +1978,14 @@ export class OverlayController {
 
     const visible = (start, end) => !fixed || (end > this.scroll && start < this.scroll + listH);
 
-    const cognivisorInfo = shared("cognivisor.services");
-    const cognivisorServices = cognivisorInfo?.services || [];
-    const hasMultipleServices = cognivisorServices.length > 1;
+    const foundryInfo = shared("foundry.services");
+    const foundryServices = foundryInfo?.services || [];
+    const hasMultipleServices = foundryServices.length > 1;
 
     const findServiceForPath = (filePath) => {
       if (!hasMultipleServices || !filePath) return null;
       let best = null;
-      for (const s of cognivisorServices) {
+      for (const s of foundryServices) {
         if (s.relPath && (filePath === s.relPath || filePath.startsWith(s.relPath + "/"))) {
           if (!best || s.relPath.length > best.relPath.length) {
             best = s;

@@ -28,8 +28,8 @@ const ACTIVE_MODS = [
   "files-search",
   "changes-review",
   "git-history",
-  "cognivisor-tabs",
-  "cognivisor-status",
+  "foundry-tabs",
+  "foundry-status",
 ];
 
 describe("shared diagnostics engine & cross-mod sync parity", () => {
@@ -139,16 +139,16 @@ describe("shared diagnostics engine & cross-mod sync parity", () => {
       ],
     };
     const s2 = {
-      mod: "cognivisor-tabs",
+      mod: "foundry-tabs",
       entries: [
-        normalizeLogEntry({ ts: 1500, seq: 1, level: "action", event: "tabs.switchPanel", data: { panel: "changes" } }, "cognivisor-tabs"),
+        normalizeLogEntry({ ts: 1500, seq: 1, level: "action", event: "tabs.switchPanel", data: { panel: "changes" } }, "foundry-tabs"),
       ],
     };
 
     const merged = mergeDiagnosticStreams([s1, s2]);
     assert.deepEqual(
       merged.map((e) => `${e.mod}:${e.event}`),
-      ["changes-review:review.toggleShowAll", "cognivisor-tabs:tabs.switchPanel", "changes-review:render.failed"],
+      ["changes-review:review.toggleShowAll", "foundry-tabs:tabs.switchPanel", "changes-review:render.failed"],
     );
 
     const report = buildDiagnosticReport({
@@ -164,28 +164,28 @@ describe("shared diagnostics engine & cross-mod sync parity", () => {
     assert.equal(report.environment.workspaceRoot, "~\\ms-card");
     assert.equal(report.summary.totalEvents, 3);
     assert.equal(report.summary.errorCount, 1);
-    assert.deepEqual(report.summary.modsIncluded, ["changes-review", "cognivisor-tabs"]);
+    assert.deepEqual(report.summary.modsIncluded, ["changes-review", "foundry-tabs"]);
     assert.equal(report.errors.length, 1);
     assert.equal(report.errors[0].error.type, "null");
   });
 
   it("formatReportFilename and selectReportsToPrune enforce filename format and retention bounds", () => {
     const name = formatReportFilename(new Date(2026, 10, 23, 17, 5, 9));
-    assert.equal(name, "cognivisor-report-20261123-170509.json");
+    assert.equal(name, "foundry-report-20261123-170509.json");
 
     const now = 1795460000000;
     const day = 24 * 60 * 60 * 1000;
     const files = [
-      { name: "cognivisor-report-20261123-170000.json", mtimeMs: now - 1000 },
-      { name: "cognivisor-report-20261123-160000.json", mtimeMs: now - 2000 },
-      { name: "cognivisor-report-20261123-150000.json", mtimeMs: now - 3000 },
-      { name: "cognivisor-report-20261101-120000.json", mtimeMs: now - 20 * day },
+      { name: "foundry-report-20261123-170000.json", mtimeMs: now - 1000 },
+      { name: "foundry-report-20261123-160000.json", mtimeMs: now - 2000 },
+      { name: "foundry-report-20261123-150000.json", mtimeMs: now - 3000 },
+      { name: "foundry-report-20261101-120000.json", mtimeMs: now - 20 * day },
       { name: "unrelated.json", mtimeMs: now - 30 * day },
     ];
     const pruned = selectReportsToPrune(files, { maxFiles: 2, maxAgeMs: 7 * day, now });
     assert.deepEqual(pruned, [
-      "cognivisor-report-20261123-150000.json",
-      "cognivisor-report-20261101-120000.json",
+      "foundry-report-20261123-150000.json",
+      "foundry-report-20261101-120000.json",
     ]);
   });
 
@@ -265,16 +265,16 @@ describe("shared diagnostics engine & cross-mod sync parity", () => {
     assert.equal(report.performance.topSlowOps[0].event, "perf.discoverSlow");
     assert.equal(report.performance.topSlowOps[0].durationMs, 3200);
 
-    const crashName = formatReportFilename(new Date(2026, 11, 1, 14, 30, 5), "cognivisor-crash");
-    assert.equal(crashName, "cognivisor-crash-20261201-143005.json");
+    const crashName = formatReportFilename(new Date(2026, 11, 1, 14, 30, 5), "foundry-crash");
+    assert.equal(crashName, "foundry-crash-20261201-143005.json");
     const pruned = selectReportsToPrune(
       [
-        { name: "cognivisor-crash-20261201-143005.json", mtimeMs: 3000 },
-        { name: "cognivisor-report-20261201-140000.json", mtimeMs: 2000 },
-        { name: "cognivisor-crash-20261101-120000.json", mtimeMs: 1000 },
+        { name: "foundry-crash-20261201-143005.json", mtimeMs: 3000 },
+        { name: "foundry-report-20261201-140000.json", mtimeMs: 2000 },
+        { name: "foundry-crash-20261101-120000.json", mtimeMs: 1000 },
       ],
       { maxFiles: 2, maxAgeMs: 999999999, now: 4000 },
     );
-    assert.deepEqual(pruned, ["cognivisor-crash-20261101-120000.json"]);
+    assert.deepEqual(pruned, ["foundry-crash-20261101-120000.json"]);
   });
 });

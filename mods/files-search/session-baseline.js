@@ -171,7 +171,7 @@ function matchesWorkspaceRoot(baseline, workspaceRoot) {
 
 export async function readDiskSessionBaseline(appHomeDir, tabId, workspaceRoot, branch, hasResumeCommand = false) {
   if (!appHomeDir) return null;
-  const baseDir = join(String(appHomeDir), "cognivisor", "sessions");
+  const baseDir = join(String(appHomeDir), "foundry", "sessions");
   if (tabId) {
     const tabPath = join(baseDir, "tabs", `${safeTabId(tabId)}.json`);
     const fromTab = await readBaselineJsonFile(tabPath);
@@ -195,7 +195,7 @@ export async function writeDiskSessionBaseline(appHomeDir, tabId, workspaceRoot,
   );
   if (!normalized) return false;
   const json = JSON.stringify(normalized);
-  const baseDir = join(String(appHomeDir), "cognivisor", "sessions");
+  const baseDir = join(String(appHomeDir), "foundry", "sessions");
   let wrote = false;
   if (tabId) {
     try {
@@ -283,7 +283,7 @@ export async function findRecentWorkspaceBaseline(
   const readerDir = typeof fsDeps?.readdir === "function" ? fsDeps.readdir : readdir;
   if (typeof readerDir !== "function") return null;
 
-  const tabsDir = join(String(appHomeDir), "cognivisor", "sessions", "tabs");
+  const tabsDir = join(String(appHomeDir), "foundry", "sessions", "tabs");
   let entries;
   try {
     entries = await readerDir(tabsDir);
@@ -364,7 +364,7 @@ export async function pruneDiskSessionBaselines(
     return { pruned: 0, remaining: 0 };
   }
 
-  const tabsDir = join(String(appHomeDir), "cognivisor", "sessions", "tabs");
+  const tabsDir = join(String(appHomeDir), "foundry", "sessions", "tabs");
   let entries;
   try {
     entries = await readerDir(tabsDir);

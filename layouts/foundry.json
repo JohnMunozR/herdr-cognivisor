@@ -1,0 +1,274 @@
+{
+  "id": "root",
+  "type": "column",
+  "titlebar": "none",
+  "traffic_lights": [
+    12,
+    12
+  ],
+  "background": "background",
+  "theme": {
+    "light": "foundry-editorial-light",
+    "dark": "foundry-editorial-dark"
+  },
+  "terminal_menu": "foundry-modals",
+  "toast": "foundry-modals",
+  "terminal_padding": [
+    16,
+    22
+  ],
+  "resizable": false,
+  "divider": {
+    "width": 1,
+    "color": "border"
+  },
+  "options": {
+    "chat_font": {
+      "kind": "choice",
+      "label": "Agent chat font",
+      "description": "Independent font for Agent Chat (does not affect terminal). Click Pick… to choose any installed system font.",
+      "default": "active",
+      "choices": [
+        {
+          "value": "active",
+          "label": "Default"
+        },
+        {
+          "value": "pick",
+          "label": "Pick…"
+        }
+      ]
+    },
+    "chat_font_size": {
+      "kind": "choice",
+      "label": "Agent chat size",
+      "description": "Text size inside Agent Chat messages and reply box.",
+      "default": "medium",
+      "choices": [
+        {
+          "value": "small",
+          "label": "Small"
+        },
+        {
+          "value": "medium",
+          "label": "Medium"
+        },
+        {
+          "value": "large",
+          "label": "Large"
+        },
+        {
+          "value": "xl",
+          "label": "XL"
+        }
+      ]
+    },
+    "auto_switch_chat": {
+      "kind": "switch",
+      "label": "Auto-switch to Chat on AI agent",
+      "description": "Automatically show Agent Chat view when a single-pane AI agent is active.",
+      "default": true
+    }
+  },
+  "children": [
+    {
+      "id": "tabs",
+      "type": "block",
+      "size": {
+        "px": 44
+      },
+      "window_drag": true,
+      "content": {
+        "mod": "foundry-tabs"
+      }
+    },
+    {
+      "id": "workspace",
+      "type": "row",
+      "children": [
+        {
+          "id": "sidebar",
+          "type": "column",
+          "size": {
+            "px": 252
+          },
+          "min": 44,
+          "max": 420,
+          "background": "chrome",
+          "resizable": false,
+          "children": [
+            {
+              "id": "brand",
+              "type": "block",
+              "size": {
+                "px": 146
+              },
+              "window_drag": true,
+              "content": {
+                "mod": "foundry-sidebar",
+                "props": {
+                  "role": "header"
+                }
+              }
+            },
+            {
+              "id": "sidebar-lists",
+              "type": "column",
+              "children": [
+                {
+                  "id": "spaces",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "mod": "foundry-sidebar",
+                    "props": {
+                      "role": "spaces"
+                    }
+                  }
+                },
+                {
+                  "id": "agents",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "mod": "foundry-sidebar",
+                    "props": {
+                      "role": "agents"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "id": "sidebar-footer",
+              "type": "block",
+              "size": {
+                "px": 46
+              },
+              "content": {
+                "mod": "foundry-sidebar",
+                "props": {
+                  "role": "footer"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": "work-body",
+          "type": "row",
+          "padding": 0,
+          "gap": 0,
+          "children": [
+            {
+              "id": "main-stack",
+              "type": "stack",
+              "active": "main-terminal",
+              "children": [
+                {
+                  "id": "main-terminal",
+                  "type": "block",
+                  "background": "border",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "gap": 1,
+                      "radius": 0,
+                      "background": "background",
+                      "lone": true,
+                      "veil": 0.25
+                    }
+                  }
+                },
+                {
+                  "id": "main-chat",
+                  "type": "block",
+                  "background": "background",
+                  "content": {
+                    "mod": "agent-chat"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "panel",
+              "type": "column",
+              "hidden": true,
+              "size": {
+                "px": 440
+              },
+              "min": 300,
+              "max": 960,
+              "children": [
+                {
+                  "id": "panel-body",
+                  "type": "stack",
+                  "active": "files",
+                  "children": [
+                    {
+                      "id": "files",
+                      "type": "block",
+                      "content": {
+                        "mod": "files-search"
+                      }
+                    },
+                    {
+                      "id": "changes",
+                      "type": "block",
+                      "content": {
+                        "mod": "changes-review"
+                      }
+                    },
+                    {
+                      "id": "pr",
+                      "type": "block",
+                      "content": {
+                        "mod": "pr-review"
+                      }
+                    },
+                    {
+                      "id": "git",
+                      "type": "block",
+                      "content": {
+                        "mod": "git-history"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "status",
+      "type": "block",
+      "size": {
+        "px": 28
+      },
+      "content": {
+        "mod": "foundry-status"
+      }
+    },
+    {
+      "id": "files-indexer",
+      "type": "block",
+      "size": {
+        "px": 0
+      },
+      "content": {
+        "mod": "files-search",
+        "props": {
+          "role": "indexer"
+        }
+      }
+    }
+  ]
+}

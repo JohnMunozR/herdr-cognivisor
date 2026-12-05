@@ -230,7 +230,7 @@ export class ViewerController {
       allPanes.filter(p => p?.mod === "files-search" && p?.tab).map(p => p.tab)
     );
 
-    const rawOpenTabs = asPlainObject(shared("cognivisor.openFileTabs"));
+    const rawOpenTabs = asPlainObject(shared("foundry.openFileTabs"));
     const { tabs: nextTabs, changed: prunedChanged } = pruneOpenFileTabs(rawOpenTabs, allLiveTabIds, filePaneTabIds);
     let sharedChanged = prunedChanged;
     let dirty = false;
@@ -283,7 +283,7 @@ export class ViewerController {
     }
 
     if (!this.viewerTabId) {
-      if (sharedChanged) setShared("cognivisor.openFileTabs", nextTabs);
+      if (sharedChanged) setShared("foundry.openFileTabs", nextTabs);
       if (this.viewerClaimRetries < 12) {
         this.viewerClaimRetries++;
         this.scheduleViewerSync(cx, 35);
@@ -413,7 +413,7 @@ export class ViewerController {
       sharedChanged = true;
     }
     if (sharedChanged) {
-      setShared("cognivisor.openFileTabs", nextTabs);
+      setShared("foundry.openFileTabs", nextTabs);
     }
 
     const syntaxCfg = getEditorSyntaxConfig(t);
@@ -1405,7 +1405,7 @@ export class ViewerController {
     const t = theme();
     const allSpaces = spaces() || [];
     const activeSpace = allSpaces.find(s => s.active) || null;
-    const openTabs = asPlainObject(shared("cognivisor.openFileTabs"));
+    const openTabs = asPlainObject(shared("foundry.openFileTabs"));
     const sharedEntry = this.viewerTabId ? openTabs[this.viewerTabId] : null;
     const isActiveNow = Boolean(
       this.viewerTabId && activeSpace && (activeSpace.tabs || []).some(tab => tab.id === this.viewerTabId && tab.active)
