@@ -403,8 +403,15 @@ export default class AgentChat extends View {
         if (changed || this.groupedItems.length === 0) {
           this.rebuildVisibleRows();
         }
+      } else if (kind === "claude" || kind === "agy") {
+        // Brand-new Claude Code or Antigravity session with no transcript written yet:
+        // show the clean empty ready state rather than dumping terminal startup/banner noise.
+        if (this.groupedItems.length > 0) {
+          this.groupedItems = [];
+          this.rebuildVisibleRows();
+        }
       } else {
-        // Fallback: read terminal scrollback snapshot via hc read
+        // Fallback for non-JSONL agents only: read terminal scrollback snapshot via hc read
         const res = await hc(["read", "--lines", "160", agent.address]);
         if (seq !== this.requestSeq) return;
         const raw = typeof res === "string" ? res : res?.stdout || "";

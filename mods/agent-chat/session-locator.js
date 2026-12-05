@@ -126,51 +126,9 @@ export async function resolveClaudeSessionFile({
           // ignore
         }
       }
-    }
-  }
-
-  // 2. Fallback: newest unclaimed .jsonl in ~/.claude/projects/<encoded-cwd>/
-  const slug = encodeClaudeProjectDir(cwd);
-  if (slug && claudeProjectsDir) {
-    const dirPath = `${claudeProjectsDir}/${slug}`;
-    if (typeof listNewestJsonl === "function") {
-      try {
-        const ordered = await listNewestJsonl(dirPath);
-        for (const full of ordered || []) {
-          if (!full.endsWith(".jsonl") || claimedPaths.has(full)) continue;
-          const base = full.slice(full.lastIndexOf("/") + 1);
-          return { path: full, sessionId: base.slice(0, -6), source: "cwd-latest" };
-        }
-      } catch {
-        // ignore
-      }
-    }
-    if (typeof readdir === "function") {
-      try {
-        const entries = await readdir(dirPath);
-        const candidates = [];
-        for (const name of entries) {
-          if (!name.endsWith(".jsonl")) continue;
-          const full = `${dirPath}/${name}`;
-          if (claimedPaths.has(full)) continue;
-          let mtimeMs = 0;
-          if (typeof stat === "function") {
-            try {
-              const st = await stat(full);
-              mtimeMs = Number(st?.mtimeMs || 0);
-            } catch {
-              continue;
-            }
-          }
-          candidates.push({ path: full, sessionId: name.slice(0, -6), mtimeMs });
-        }
-        candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-        if (candidates.length > 0) {
-          return { path: candidates[0].path, sessionId: candidates[0].sessionId, source: "cwd-latest" };
-        }
-      } catch {
-        // ignore
-      }
+      // PID file named an exact sessionId, but its JSONL has not been written yet (0 turns).
+      // Fail closed: never steal an older session from the same cwd!
+      return { path: null, sessionId: parsed.sessionId, source: "pid-empty" };
     }
   }
 
@@ -179,7 +137,8 @@ export async function resolveClaudeSessionFile({
 
 /**
  * Resolve Antigravity CLI (agy) JSONL transcript path via open presence/<id>.lock
- * (listOpenFiles callback or /proc/<pid>/fd readlink) or latest brain/<id> fallback.
+ * (listOpenFiles callback or /proc/<pid>/fd readlink).
+ * Fails closed (returns null or { path: null }) rather than stealing an unrelated old brain/<id> conversation.
  */
 export async function resolveAgySessionFile({
   pids = [],
@@ -189,9 +148,7 @@ export async function resolveAgySessionFile({
   readlink,
   stat,
   listOpenFiles,
-  claimedPaths = new Set(),
 } = {}) {
-  // 1. Primary: inspect open files of PIDs for presence/<conversationId>.lock
   for (const pid of pids) {
     let openTargets = [];
     if (typeof listOpenFiles === "function") {
@@ -224,38 +181,8 @@ export async function resolveAgySessionFile({
           return { path: candidate, sessionId: convId, source: "presence-lock" };
         }
       }
-    }
-  }
-
-  // 2. Fallback: scan <agyDir>/brain/*/ (preferring newest if stat available)
-  if (agyDir && typeof readdir === "function") {
-    const brainDir = `${agyDir}/brain`;
-    try {
-      const ids = await readdir(brainDir);
-      const candidates = [];
-      for (const id of ids) {
-        for (const candidate of buildAgyTranscriptPaths(agyDir, id)) {
-          if (claimedPaths.has(candidate)) continue;
-          if (!(await checkExists(candidate, { exists, stat }))) continue;
-          let mtimeMs = 0;
-          if (typeof stat === "function") {
-            try {
-              const st = await stat(candidate);
-              mtimeMs = Number(st?.mtimeMs || 0);
-            } catch {
-              // ignore
-            }
-          }
-          candidates.push({ path: candidate, sessionId: id, mtimeMs });
-          break;
-        }
-      }
-      candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      if (candidates.length > 0) {
-        return { path: candidates[0].path, sessionId: candidates[0].sessionId, source: "brain-latest" };
-      }
-    } catch {
-      // ignore
+      // Presence lock exists for this brand-new conversation, but transcript_full.jsonl has not been written yet.
+      return { path: null, sessionId: convId, source: "presence-lock-empty" };
     }
   }
 

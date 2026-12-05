@@ -176,6 +176,36 @@ test("session-locator resolves Antigravity CLI session via /proc/<pid>/fd presen
     sessionId: "645bdf17-3232",
     source: "presence-lock",
   });
+
+  // Regression: brand-new session with presence lock but no transcript file yet must NOT steal another old conversation
+  const brandNewAgy = await resolveAgySessionFile({
+    pids: [5555],
+    agyDir: "/home/nmr/.gemini/antigravity-cli",
+    exists: async (p) => p === "/home/nmr/.gemini/antigravity-cli/brain/old-unrelated/.system_generated/logs/transcript_full.jsonl",
+    readdir: async () => ["old-unrelated"],
+    listOpenFiles: async () => ["/home/nmr/.gemini/antigravity-cli/presence/new-empty-conv.lock"],
+  });
+  assert.deepEqual(brandNewAgy, {
+    path: null,
+    sessionId: "new-empty-conv",
+    source: "presence-lock-empty",
+  });
+
+  // Regression: brand-new Claude session with PID file but no JSONL yet must NOT steal an older cwd session
+  const brandNewClaude = await resolveClaudeSessionFile({
+    pids: [7777],
+    cwd: "/repo",
+    claudeSessionsDir: "/claude/sessions",
+    claudeProjectsDir: "/claude/projects",
+    readFile: async () => JSON.stringify({ pid: 7777, sessionId: "brand-new-sess", cwd: "/repo" }),
+    exists: async (p) => p === "/claude/projects/-repo/old-unrelated.jsonl",
+    readdir: async () => ["old-unrelated.jsonl"],
+  });
+  assert.deepEqual(brandNewClaude, {
+    path: null,
+    sessionId: "brand-new-sess",
+    source: "pid-empty",
+  });
 });
 
 // ---------------------------------------------------------------------------
